@@ -1,6 +1,8 @@
 <?php
 define('ABSPATH', '/test/');
 function sanitize_text_field($value) { return strip_tags((string) $value); }
+function esc_url_raw($value, $protocols) { return $value ?: ''; }
+function get_permalink($id) { return 'https://store.example/product/shirt/'; }
 function wc_get_product($id) { global $products; return isset($products[$id]) ? $products[$id] : false; }
 function wc_attribute_label($name) { return $name === 'pa_color' ? 'Color' : $name; }
 function taxonomy_exists($name) { return $name === 'pa_color'; }
@@ -12,6 +14,7 @@ require_once __DIR__ . '/../includes/class-replynextai-plugin.php';
 class StockProduct {
     public $quantity = 7; public $managed = true; public $owner = 1; public $id = 1;
     function get_id() { return $this->id; } function get_attributes() { return array(); }
+    function get_image_id() { return 0; }
     function is_type($type) { return false; } function get_name() { return 'Shirt'; }
     function get_status() { return 'publish'; } function is_in_stock() { return true; }
     function get_short_description() { return '<p>Chair description.</p>'; }
@@ -35,6 +38,7 @@ check(row()['stockQuantity'] === 20 && row()['stockScope'] === 'shared_parent');
 check(!isset(row(array())['stockQuantity']));
 $live = $method->invoke($plugin, $product, 'https://store.example', array('variants'));
 check($live['productType'] === 'simple' && $live['optionNames'] === array() && $live['variants'][0]['selectedOptions'] === array());
+check($live['productUrl'] === 'https://store.example/product/shirt/' && $live['imageUrl'] === '');
 class ChoiceAttribute {
     private $variation;
     function __construct($variation) { $this->variation = $variation; }

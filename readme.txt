@@ -4,7 +4,7 @@ Tags: live chat, ai chatbot, customer support, woocommerce, whatsapp
 Requires at least: 6.0
 Tested up to: 7.1.5
 Requires PHP: 7.4
-Stable tag: 1.4.8
+Stable tag: 1.4.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -123,8 +123,9 @@ Not for Contact Channels. A ReplyNext account is required for AI Website Chat.
 = How does AI Website Chat connect? =
 
 Create a WordPress Plugin Connection in the ReplyNext client portal, enter its
-token in the plugin, and use Test Connection. The plugin automatically prepares
-the secure website chat authorization for the connected site.
+token in the plugin, and choose Test & Connect. The plugin verifies the entered
+credentials and prepares the secure website chat authorization before saving.
+Enable chat and sitewide visibility separately under Save Display Settings.
 
 = Can I control where the buttons appear? =
 
@@ -143,6 +144,11 @@ extensions use the store's native checkout. Enable the desired payment-link
 options under ReplyNext AI > WooCommerce.
 
 == Changelog ==
+
+= 1.4.9 =
+* Test & Connect verifies the URL and token entered in the form, then saves the connection only if widget authorization succeeds.
+* Keep existing connections and storefront display settings unchanged if a new connection test fails.
+* Keep the last successful catalog count and completion time visible. Clear superseded background jobs, and show pending product changes separately.
 
 = 1.4.8 =
 * Keep AI chat configuration separate from JavaScript bundles so cache optimization does not strip the widget ID.

@@ -13,14 +13,15 @@ final class ReplyNextAI_Plugin {
     private static $instance = null;
     private $ai_config = null;
     private $whatsapp_rendered = false;
-    private $last_widget_provision_error = '';
-    /** Set only during the server-authenticated connection test, never from a settings form. */
-    private $verified_connection_company_id = null;
+    /** Populated only after the remote service authenticates and provisions the candidate connection. */
+    private $verified_connection = null;
 
     const CATALOG_LOCK_OPTION = 'replynextai_catalog_sync_lock';
     const CATALOG_STATE_TRANSIENT = 'replynextai_catalog_sync_state';
     const CATALOG_CHECKPOINT_OPTION = 'replynextai_catalog_sync_checkpoint';
     const CATALOG_PROGRESS_TRANSIENT = 'replynextai_catalog_sync_progress';
+    const CATALOG_LAST_SUCCESS_OPTION = 'replynextai_catalog_last_success';
+    const CATALOG_DIRTY_OPTION = 'replynextai_catalog_dirty_pending';
     const CATALOG_DIRTY_TRANSIENT = 'replynextai_catalog_dirty';
     const CATALOG_QUEUED_OPTION = 'replynextai_catalog_sync_queued';
     const CHAT_PAYMENT_LINKS_OPTION = 'replynextai_chat_payment_links_enabled';
@@ -48,6 +49,7 @@ final class ReplyNextAI_Plugin {
             'server_url'          => 'https://replynextai.com',
             'company_id'          => '',
             'api_token'           => '',
+            'connection_widget_id'=> '',
             'ai_enabled'          => '0',
             'ai_sitewide'         => '0',
             'share_user_data'     => '0',
@@ -96,6 +98,7 @@ final class ReplyNextAI_Plugin {
         add_action('admin_menu', array($this, 'admin_menu'));
         add_action('admin_enqueue_scripts', array($this, 'admin_assets'));
         add_action('admin_post_replynextai_test_connection', array($this, 'handle_test_connection'));
+        add_action('admin_post_replynextai_save_ai_display', array($this, 'handle_save_ai_display'));
         add_action('admin_post_replynextai_refresh_widget_connection', array($this, 'handle_refresh_widget_connection'));
         add_action('admin_post_replynextai_sync_products', array($this, 'handle_sync_products'));
         add_action('wp_ajax_replynextai_sync_products', array($this, 'ajax_sync_products'));
@@ -427,6 +430,8 @@ final class ReplyNextAI_Plugin {
             'title' => sanitize_text_field($product->get_name()),
             'status' => sanitize_text_field($product->get_status()),
             'productType' => sanitize_text_field($product->get_type()),
+            'productUrl' => esc_url_raw(get_permalink($product->get_id()), array('http', 'https')),
+            'imageUrl' => $product->get_image_id() ? esc_url_raw(wp_get_attachment_image_url($product->get_image_id(), 'woocommerce_thumbnail') ?: '', array('http', 'https')) : '',
             'description' => trim(wp_html_excerpt(strip_shortcodes($product->get_short_description() ?: $product->get_description()), 1200)),
             'optionNames' => array_values(array_filter($attributes)),
             'variants' => $variants,
@@ -448,14 +453,11 @@ final class ReplyNextAI_Plugin {
         $current = $this->options();
         if (!is_array($input)) return $current;
         $output = self::defaults();
-        $url = isset($input['server_url']) ? untrailingslashit(esc_url_raw(trim($input['server_url']))) : '';
-        $output['server_url'] = $url && wp_http_validate_url($url) ? $url : $current['server_url'];
-        // The company mapping is set only after the authenticated WordPress
-        // connection test. Keep the existing internal value when a settings
-        // form does not submit it; it is never a merchant-facing setting.
-        $output['company_id'] = $current['company_id'];
-        if (null !== $this->verified_connection_company_id) $output['company_id'] = $this->verified_connection_company_id;
-        $output['api_token'] = isset($input['api_token']) ? sanitize_text_field($input['api_token']) : $current['api_token'];
+        // Generic settings saves cannot change the verified connection or echo
+        // its token through unrelated forms. Store all binding fields together.
+        foreach (array('server_url', 'company_id', 'api_token', 'connection_widget_id') as $key) {
+            $output[$key] = $this->verified_connection[$key] ?? $current[$key];
+        }
         foreach (array('ai_enabled', 'ai_sitewide', 'share_user_data', 'contact_show_label', 'whatsapp_enabled', 'whatsapp_show_label', 'messenger_enabled', 'messenger_show_label', 'call_enabled', 'call_show_label', 'hide_mobile', 'hide_desktop') as $checkbox) {
             $output[$checkbox] = empty($input[$checkbox]) ? '0' : '1';
         }
@@ -529,7 +531,7 @@ final class ReplyNextAI_Plugin {
         if (false === strpos($hook, 'replynextai')) return;
         wp_enqueue_media();
         wp_enqueue_style('replynextai-admin', REPLYNEXTAI_URL . 'assets/admin.css', array(), REPLYNEXTAI_VERSION . '.workspace7');
-        wp_enqueue_script('replynextai-admin', REPLYNEXTAI_URL . 'assets/admin.js', array(), REPLYNEXTAI_VERSION . '.workspace6', true);
+        wp_enqueue_script('replynextai-admin', REPLYNEXTAI_URL . 'assets/admin.js', array(), REPLYNEXTAI_VERSION . '.catalog2', true);
     }
 
     private function page_header($title, $description, $dashboard = false) {
@@ -579,7 +581,7 @@ final class ReplyNextAI_Plugin {
 
     public function dashboard_page() {
         $o = $this->options();
-        $connected = !empty($o['api_token']) && (bool) get_option('replynextai_widget_id');
+        $connected = !empty($o['api_token']) && (bool) $this->saved_widget_id($o);
         $ai = $connected && '1' === $o['ai_enabled'];
         $contact = ('1' === $o['whatsapp_enabled'] && !empty($o['whatsapp_number']))
             || ('1' === $o['messenger_enabled'] && !empty($o['messenger_url']))
@@ -654,6 +656,7 @@ final class ReplyNextAI_Plugin {
     }
 
     private function preserve_fields($except) {
+        $except = array_merge($except, array('server_url', 'company_id', 'api_token', 'connection_widget_id'));
         foreach ($this->options() as $key => $value) {
             if (!in_array($key, $except, true)) printf('<input type="hidden" name="%s[%s]" value="%s" />', esc_attr(self::OPTION_KEY), esc_attr($key), esc_attr($value));
         }
@@ -669,27 +672,32 @@ final class ReplyNextAI_Plugin {
             <?php endif; ?>
             <?php /* phpcs:ignore WordPress.Security.NonceVerification.Recommended -- This is a read-only redirect notice; the action handler validates its POST nonce. */ if (isset($_GET['rn_notice'])) : ?>
                 <?php $notice = sanitize_key(wp_unslash($_GET['rn_notice'])); ?>
-                <div class="notice <?php echo 'success' === $notice ? 'notice-success' : 'notice-error'; ?> is-dismissible"><p><?php if ('success' === $notice) { esc_html_e('Connection successful. Your secure website widget is ready.', 'replynext-ai-chat-assistant-for-woocommerce'); } elseif ('company_save_error' === $notice) { esc_html_e('Connection verified, but the company binding could not be saved. Please try again or contact support.', 'replynext-ai-chat-assistant-for-woocommerce'); } elseif ('widget_revoked' === $notice) { esc_html_e('Secure AI Website Chat authorization is revoked. Reactivate or remove the website authorization in ReplyNext before retrying.', 'replynext-ai-chat-assistant-for-woocommerce'); } elseif ('widget_error' === $notice) { esc_html_e('Secure AI Website Chat authorization could not be created. Your connection settings were kept; please try again.', 'replynext-ai-chat-assistant-for-woocommerce'); } else { esc_html_e('Connection failed. Check the server URL and token.', 'replynext-ai-chat-assistant-for-woocommerce'); } ?></p></div>
+                <div class="notice <?php echo in_array($notice, array('success', 'display_saved'), true) ? 'notice-success' : 'notice-error'; ?> is-dismissible"><p><?php echo esc_html($this->ai_connection_notice($notice)); ?></p></div>
             <?php endif; ?>
 
-            <?php $this->form_open(); $this->preserve_fields(array('server_url', 'api_token', 'ai_enabled', 'ai_sitewide', 'share_user_data')); ?>
                 <div class="rn-card rn-ai-settings">
-                    <label class="rn-toggle-row rn-ai-toggle"><span><strong><?php esc_html_e('Enable AI Website Chat', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Turn on the assistant for this connected WordPress site.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span><input class="rn-ai-switch" type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[ai_enabled]" value="1" <?php checked($o['ai_enabled'], '1'); ?> /></label>
+                    <label class="rn-toggle-row rn-ai-toggle"><span><strong><?php esc_html_e('Enable AI Website Chat', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Turn on the assistant for this connected WordPress site.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span><input class="rn-ai-switch" type="checkbox" form="rn-ai-display-form" name="<?php echo esc_attr(self::OPTION_KEY); ?>[ai_enabled]" value="1" <?php checked($o['ai_enabled'], '1'); ?> /></label>
+                    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+                    <input type="hidden" name="action" value="replynextai_test_connection" />
+                    <?php wp_nonce_field('replynextai_test_connection'); ?>
                     <?php $this->field('server_url', __('ReplyNext Server URL', 'replynext-ai-chat-assistant-for-woocommerce'), $o['server_url'], 'https://replynextai.com', 'url'); ?>
                     <label for="rn-ai-token" class="rn-ai-token-label"><?php esc_html_e('WordPress Connection Token', 'replynext-ai-chat-assistant-for-woocommerce'); ?></label>
                     <div class="rn-ai-token-row">
-                        <input id="rn-ai-token" type="password" autocomplete="new-password" name="<?php echo esc_attr(self::OPTION_KEY); ?>[api_token]" value="<?php echo esc_attr($o['api_token']); ?>" placeholder="rnwp_live_..." aria-describedby="rn-ai-token-help" />
-                        <button class="button rn-ai-test" type="submit" form="rn-ai-test-form"><?php esc_html_e('Test Connection', 'replynext-ai-chat-assistant-for-woocommerce'); ?></button>
+                        <input id="rn-ai-token" type="password" autocomplete="new-password" name="<?php echo esc_attr(self::OPTION_KEY); ?>[api_token]" placeholder="<?php echo esc_attr($o['api_token'] ? __('Saved token — paste to replace', 'replynext-ai-chat-assistant-for-woocommerce') : 'rnwp_live_...'); ?>" aria-describedby="rn-ai-token-help" />
+                        <button class="button rn-ai-test" type="submit"><?php esc_html_e('Test & Connect', 'replynext-ai-chat-assistant-for-woocommerce'); ?></button>
                     </div>
-                    <p id="rn-ai-token-help" class="description"><?php esc_html_e('Create a token in Client Portal → Integrations → WordPress. Save changes before testing the connection.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p>
+                    <p id="rn-ai-token-help" class="description"><?php esc_html_e('Get a token in Client Portal → Integrations → WordPress. Test & Connect saves only a verified connection. Leave the token blank to retest the saved connection at the same URL.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p>
+                    </form>
                     <div class="rn-ai-options">
-                        <label class="rn-check"><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[ai_sitewide]" value="1" <?php checked($o['ai_sitewide'], '1'); ?> /><span><strong><?php esc_html_e('Sitewide Display', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Show the chat widget on all storefront pages allowed by Display Rules.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span></label>
-                        <label class="rn-check"><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[share_user_data]" value="1" <?php checked($o['share_user_data'], '1'); ?> /><span><strong><?php esc_html_e('Share Logged-in User Identity', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Share the logged-in user’s name and email only when covered by your privacy notice.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span></label>
+                        <label class="rn-check"><input type="checkbox" form="rn-ai-display-form" name="<?php echo esc_attr(self::OPTION_KEY); ?>[ai_sitewide]" value="1" <?php checked($o['ai_sitewide'], '1'); ?> /><span><strong><?php esc_html_e('Sitewide Display', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Show the chat widget on all storefront pages allowed by Display Rules.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span></label>
+                        <label class="rn-check"><input type="checkbox" form="rn-ai-display-form" name="<?php echo esc_attr(self::OPTION_KEY); ?>[share_user_data]" value="1" <?php checked($o['share_user_data'], '1'); ?> /><span><strong><?php esc_html_e('Share Logged-in User Identity', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Share the logged-in user’s name and email only when covered by your privacy notice.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span></label>
                     </div>
                 </div>
-                <div class="rn-ai-save"><?php submit_button(__('Save AI Chat Settings', 'replynext-ai-chat-assistant-for-woocommerce')); ?></div>
+            <form id="rn-ai-display-form" method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+                <input type="hidden" name="action" value="replynextai_save_ai_display" />
+                <?php wp_nonce_field('replynextai_save_ai_display'); ?>
+                <div class="rn-ai-save"><?php submit_button(__('Save Display Settings', 'replynext-ai-chat-assistant-for-woocommerce')); ?></div>
             </form>
-            <form id="rn-ai-test-form" method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" hidden><input type="hidden" name="action" value="replynextai_test_connection" /><input type="hidden" name="return_page" value="replynextai-ai" /><?php wp_nonce_field('replynextai_test_connection'); ?></form>
             <details class="rn-ai-advanced">
                 <summary><?php esc_html_e('Advanced connection tools', 'replynext-ai-chat-assistant-for-woocommerce'); ?></summary>
                 <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>"><input type="hidden" name="action" value="replynextai_refresh_widget_connection" /><?php wp_nonce_field('replynextai_refresh_widget_connection'); ?><?php submit_button(__('Refresh Widget Connection', 'replynext-ai-chat-assistant-for-woocommerce'), 'secondary', 'submit', false); ?></form>
@@ -768,89 +776,163 @@ final class ReplyNextAI_Plugin {
     public function handle_test_connection() {
         if (!current_user_can('manage_options')) wp_die(esc_html__('Unauthorized', 'replynext-ai-chat-assistant-for-woocommerce'));
         check_admin_referer('replynextai_test_connection');
-        delete_transient('replynextai_status_cache');
-        $authenticated_options = $this->options();
-        $status = $this->remote_status(true);
-        $success = (bool) $status;
-        if ($success && !empty($status['company']['id'])) {
-            $options = $this->options();
-            $same_credentials = hash_equals((string) $authenticated_options['api_token'], (string) $options['api_token']) && hash_equals((string) $authenticated_options['server_url'], (string) $options['server_url']);
-            $widget_id = false;
-            if ($same_credentials) $widget_id = $this->provision_widget($options);
-            $verified_company_id = (string) absint($status['company']['id']);
-            if ($widget_id && '0' !== $verified_company_id && $same_credentials) {
-                if (!$this->save_verified_company($options, $verified_company_id)) {
-                    $success = false;
-                    $this->last_widget_provision_error = 'company_save';
-                }
-            } else {
-                $success = false;
-            }
-        } elseif ($success) {
-            $success = false;
-            $this->last_widget_provision_error = 'authorization';
+        // The candidate is validated by connect_ai() before it is used or saved.
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Each allowed field is validated below.
+        $input = isset($_POST[self::OPTION_KEY]) && is_array($_POST[self::OPTION_KEY]) ? wp_unslash($_POST[self::OPTION_KEY]) : array();
+        $this->redirect_ai_notice($this->connect_ai($input));
+    }
+
+    public function handle_save_ai_display() {
+        if (!current_user_can('manage_options')) wp_die(esc_html__('Unauthorized', 'replynext-ai-chat-assistant-for-woocommerce'));
+        check_admin_referer('replynextai_save_ai_display');
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Only the exact checkbox value '1' is accepted.
+        $input = isset($_POST[self::OPTION_KEY]) && is_array($_POST[self::OPTION_KEY]) ? wp_unslash($_POST[self::OPTION_KEY]) : array();
+        $this->redirect_ai_notice($this->save_ai_display($input));
+    }
+
+    private function save_ai_display($input) {
+        $options = $this->options();
+        $fields = array('ai_enabled', 'ai_sitewide', 'share_user_data');
+        foreach ($fields as $field) $options[$field] = '1' === ($input[$field] ?? '') ? '1' : '0';
+        try { update_option(self::OPTION_KEY, $options); }
+        catch (Throwable $ignored) { return 'display_save_error'; }
+        $saved = $this->options();
+        foreach ($fields as $field) {
+            if ($saved[$field] !== $options[$field]) return 'display_save_error';
         }
-        $notice = $success ? 'success' : ('company_save' === $this->last_widget_provision_error ? 'company_save_error' : ('revoked' === $this->last_widget_provision_error ? 'widget_revoked' : ($status ? 'widget_error' : 'error')));
-        $return_page = 'replynextai-ai';
-        wp_safe_redirect(admin_url('admin.php?page=' . $return_page . '&rn_notice=' . $notice));
+        return 'display_saved';
+    }
+
+    private function redirect_ai_notice($notice) {
+        wp_safe_redirect(admin_url('admin.php?page=replynextai-ai&rn_notice=' . $notice));
         exit;
     }
 
-    /** The ID must come from remote_status(), never request parameters. */
-    private function save_verified_company($options, $company_id) {
-        if (!is_array($options) || !is_string($company_id) || !preg_match('/^[1-9][0-9]*$/D', $company_id)) return false;
-        $options['company_id'] = $company_id;
-        // update_option invokes our registered sanitizer; scope this override
-        // to the server-authenticated write and always restore normal handling.
-        $this->verified_connection_company_id = $company_id;
-        try { update_option(self::OPTION_KEY, $options); }
+    private function ai_connection_notice($notice) {
+        $messages = array(
+            'success' => __('Connection verified and saved. Your secure website widget is ready.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'display_saved' => __('Display settings saved.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'display_save_error' => __('Display settings could not be saved. Please try again.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'invalid_url' => __('Enter your ReplyNext server’s public HTTPS URL, such as https://replynextai.com.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'invalid_token' => __('Paste the full WordPress connection token from Client Portal → Integrations → WordPress.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'rejected' => __('ReplyNext rejected the connection. Check that the token is active and that your workspace plan includes WordPress.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'unreachable' => __('WordPress could not reach the ReplyNext server. Check the URL and ask your host about outbound HTTPS if this continues.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'unexpected_response' => __('The server did not return a valid ReplyNext response. Check the server URL or try again shortly.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'rate_limited' => __('Too many connection attempts. Wait a minute and try again.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'busy' => __('A connection check is already running. Wait a few seconds and try again.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'widget_origin' => __('The token is registered for a different site URL. In ReplyNext, use this website’s public URL, including HTTPS and the correct www setting.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'widget_revoked' => __('The website widget authorization is revoked. Reactivate it in ReplyNext and try again.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'widget_error' => __('The token was verified, but the website widget could not be prepared. Try again or contact support.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'company_save_error' => __('The connection was verified but could not be saved in WordPress. Try again or contact support.', 'replynext-ai-chat-assistant-for-woocommerce'),
+        );
+        $message = $messages[$notice] ?? __('Connection failed. Check the server URL and token.', 'replynext-ai-chat-assistant-for-woocommerce');
+        if (!in_array($notice, array('success', 'display_saved', 'display_save_error'), true)) {
+            $message .= ' ' . __('Your saved connection was not changed.', 'replynext-ai-chat-assistant-for-woocommerce');
+        }
+        return $message;
+    }
+
+    private function connect_ai($input) {
+        $raw_url = $input['server_url'] ?? '';
+        if (!is_string($raw_url)) return 'invalid_url';
+        $url = untrailingslashit(esc_url_raw(trim($raw_url)));
+        $parts = wp_parse_url($url);
+        if ('https' !== strtolower($parts['scheme'] ?? '') || isset($parts['user']) || isset($parts['pass']) ||
+            isset($parts['query']) || isset($parts['fragment']) || !wp_http_validate_url($url)) return 'invalid_url';
+
+        $token = $input['api_token'] ?? '';
+        if (!is_string($token)) return 'invalid_token';
+        $token = trim($token);
+        $lock = $this->acquire_lock(self::PROVISION_LOCK_OPTION, 40);
+        if (!$lock) return 'busy';
+        try {
+            $current = $this->options();
+            // A blank password may retest the current connection, but must not
+            // forward a saved key to a newly entered server.
+            if ('' === $token && $url === $current['server_url']) $token = (string) $current['api_token'];
+            if (!preg_match('/^rnwp_live_[a-f0-9]{64}$/D', $token)) return 'invalid_token';
+
+            $candidate = array('server_url' => $url, 'api_token' => $token);
+            $status = $this->wordpress_connection_request($candidate, 'status');
+            if (isset($status['notice'])) return $status['notice'];
+            $company_id = $status['body']['company']['id'] ?? '';
+            if ((!is_int($company_id) && !is_string($company_id)) || !preg_match('/^[1-9][0-9]*$/D', (string) $company_id)) return 'unexpected_response';
+
+            $widget = $this->request_ai_widget($candidate);
+            if (isset($widget['notice'])) return $widget['notice'];
+            $candidate['company_id'] = (string) $company_id;
+            $candidate['connection_widget_id'] = $widget['widget_id'];
+            if (!$this->save_verified_connection($candidate)) return 'company_save_error';
+            delete_transient('replynextai_status_cache');
+            return 'success';
+        } finally {
+            $this->release_lock(self::PROVISION_LOCK_OPTION, $lock);
+        }
+    }
+
+    private function save_verified_connection($candidate) {
+        // Persist the token, company, server and widget in one options write.
+        // No draft credentials or widget ID are committed if either test fails.
+        $options = $this->options();
+        $this->verified_connection = $candidate;
+        try { update_option(self::OPTION_KEY, array_replace($options, $candidate)); }
         catch (Throwable $ignored) { return false; }
-        finally { $this->verified_connection_company_id = null; }
+        finally { $this->verified_connection = null; }
         $saved = $this->options();
-        return (string) $saved['company_id'] === $company_id;
+        foreach ($candidate as $key => $value) {
+            if ((string) $saved[$key] !== $value) return false;
+        }
+        return true;
     }
 
     public function handle_refresh_widget_connection() {
         if (!current_user_can('manage_options')) wp_die(esc_html__('Unauthorized', 'replynext-ai-chat-assistant-for-woocommerce'));
         check_admin_referer('replynextai_refresh_widget_connection');
 
-        $previous_widget_id = sanitize_text_field((string) get_option('replynextai_widget_id', ''));
-        delete_option('replynextai_widget_id');
-        $widget_id = $this->provision_widget($this->options());
-        if (!$widget_id && $previous_widget_id) update_option('replynextai_widget_id', $previous_widget_id, false);
-
-        wp_safe_redirect(admin_url('admin.php?page=replynextai-ai&rn_widget_refresh=' . ($widget_id ? 'success' : 'error')));
-        exit;
+        $this->redirect_ai_notice($this->connect_ai(array('server_url' => $this->options()['server_url'])));
     }
 
-    private function remote_status($force = false) {
-        if (!$force) {
-            $cached = get_transient('replynextai_status_cache');
-            if (is_array($cached)) return $cached;
-        }
-        $o = $this->options();
-        if (!$o['api_token'] || !$o['server_url']) return false;
-        $response = wp_remote_get($o['server_url'] . '/api/wordpress/status', array(
+    private function wordpress_connection_request($config, $operation) {
+        $url = $config['server_url'] . '/api/wordpress/' . $operation;
+        $args = array(
             'timeout' => 15,
-            'headers' => array('Authorization' => 'Bearer ' . $o['api_token'], 'Accept' => 'application/json'),
-        ));
-        if (is_wp_error($response) || 200 !== wp_remote_retrieve_response_code($response)) return false;
+            'redirection' => 0,
+            'limit_response_size' => 65536,
+            'headers' => array('Authorization' => 'Bearer ' . $config['api_token'], 'Accept' => 'application/json'),
+        );
+        if ('widget' === $operation) {
+            $args['timeout'] = 8;
+            $args['headers']['Content-Type'] = 'application/json';
+            $args['body'] = wp_json_encode(array('siteUrl' => home_url('/')));
+            $response = wp_safe_remote_post($url, $args);
+        } else {
+            $response = wp_safe_remote_get($url, $args);
+        }
+        if (is_wp_error($response)) return array('notice' => 'unreachable');
+        $code = (int) wp_remote_retrieve_response_code($response);
         $body = json_decode(wp_remote_retrieve_body($response), true);
-        if (!is_array($body) || empty($body['success'])) return false;
-        set_transient('replynextai_status_cache', $body, 5 * MINUTE_IN_SECONDS);
-        return $body;
+        if (401 === $code || 403 === $code) return array('notice' => 'rejected');
+        if (429 === $code) return array('notice' => 'rate_limited');
+        if ('widget' === $operation) {
+            if ('WORDPRESS_WIDGET_REVOKED' === ($body['code'] ?? '')) return array('notice' => 'widget_revoked');
+            if (in_array($body['code'] ?? '', array('WORDPRESS_SITE_ORIGIN_INVALID', 'WORDPRESS_SITE_ORIGIN_CONFLICT'), true)) return array('notice' => 'widget_origin');
+        }
+        if (200 !== $code || !is_array($body) || true !== ($body['success'] ?? false)) {
+            return array('notice' => 'widget' === $operation ? 'widget_error' : 'unexpected_response');
+        }
+        return array('body' => $body);
     }
 
     public function woocommerce_page() {
         $available = class_exists('WooCommerce');
-        $status = $available ? $this->catalog_sync_view() : array('phase' => 'idle', 'message' => '', 'marker' => '');
+        $status = $available ? $this->catalog_status_details($this->catalog_sync_view()) : array('phase' => 'idle', 'message' => '', 'marker' => '', 'can_step' => false, 'last_success' => '', 'background' => '');
         $busy = $available && in_array($status['phase'], array('queued', 'running'), true);
         $payment_links = get_option(self::CHAT_PAYMENT_LINKS_OPTION, '0');
         $payment_links_with_cod = get_option(self::CHAT_PAYMENT_LINKS_WITH_COD_OPTION, '0');
         ?><div class="wrap rn-wrap rn-commerce-page">
             <?php $this->page_header('', '', 'commerce'); ?>
             <div class="rn-commerce-stack">
-                <div data-rn-catalog-sync data-ajax-url="<?php echo esc_url(admin_url('admin-ajax.php')); ?>" data-phase="<?php echo esc_attr($status['phase']); ?>" data-marker="<?php echo esc_attr($status['marker']); ?>" data-starting="<?php esc_attr_e('Starting product sync…', 'replynext-ai-chat-assistant-for-woocommerce'); ?>" data-unreachable="<?php esc_attr_e('Could not reach WordPress. Reload this page, then click Sync Catalog Now to resume.', 'replynext-ai-chat-assistant-for-woocommerce'); ?>" data-waiting="<?php esc_attr_e('No recent sync progress. Click Sync Catalog Now to resume from the saved batch.', 'replynext-ai-chat-assistant-for-woocommerce'); ?>" data-expired="<?php esc_attr_e('Your WordPress session expired. Reload this page before trying again.', 'replynext-ai-chat-assistant-for-woocommerce'); ?>">
+                <div data-rn-catalog-sync data-ajax-url="<?php echo esc_url(admin_url('admin-ajax.php')); ?>" data-phase="<?php echo esc_attr($status['phase']); ?>" data-marker="<?php echo esc_attr($status['marker']); ?>" data-can-step="<?php echo $status['can_step'] ? '1' : '0'; ?>" data-starting="<?php esc_attr_e('Starting product sync…', 'replynext-ai-chat-assistant-for-woocommerce'); ?>" data-unreachable="<?php esc_attr_e('Could not reach WordPress. Reload this page, then click Sync Catalog Now to resume.', 'replynext-ai-chat-assistant-for-woocommerce'); ?>" data-waiting="<?php esc_attr_e('No recent sync progress. Click Sync Catalog Now to resume from the saved batch.', 'replynext-ai-chat-assistant-for-woocommerce'); ?>" data-expired="<?php esc_attr_e('Your WordPress session expired. Reload this page before trying again.', 'replynext-ai-chat-assistant-for-woocommerce'); ?>">
                     <header class="rn-ai-heading rn-commerce-heading">
                         <div><span class="rn-ai-module"><?php esc_html_e('WooCommerce Commerce Module', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><h1><?php esc_html_e('Catalog Sync & Live Verification', 'replynext-ai-chat-assistant-for-woocommerce'); ?></h1><p><?php esc_html_e('Sync published products in small batches. Manual sync does not need WP-Cron.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p></div>
                     <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
@@ -863,6 +945,8 @@ final class ReplyNextAI_Plugin {
                         <div class="rn-commerce-status-top"><span class="rn-dash-icon rn-tone-blue dashicons dashicons-products" aria-hidden="true"></span><h2><?php esc_html_e('Synchronization Status', 'replynext-ai-chat-assistant-for-woocommerce'); ?></h2><span class="rn-status <?php echo $available ? 'is-live' : 'is-off'; ?>"><?php echo $available ? esc_html__('WooCommerce detected', 'replynext-ai-chat-assistant-for-woocommerce') : esc_html__('Activate WooCommerce', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span></div>
                         <p class="rn-catalog-progress" role="status" aria-live="polite" aria-atomic="true"><span class="rn-catalog-spinner" data-rn-sync-spinner aria-hidden="true" <?php echo $busy ? '' : 'hidden'; ?>></span><strong data-rn-sync-message><?php echo esc_html($status['message']); ?></strong></p>
                         <div class="rn-commerce-progress-track" aria-hidden="true"><span></span></div>
+                        <p data-rn-sync-last <?php echo $status['last_success'] ? '' : 'hidden'; ?>><?php echo esc_html($status['last_success']); ?></p>
+                        <p data-rn-sync-background <?php echo $status['background'] ? '' : 'hidden'; ?>><?php echo esc_html($status['background']); ?></p>
                     </section>
                 </div>
                 <div class="rn-card">
@@ -909,7 +993,7 @@ final class ReplyNextAI_Plugin {
         $this->authorize_catalog_ajax();
         $marker = isset($_POST['marker']) && is_string($_POST['marker']) ? sanitize_text_field(wp_unslash($_POST['marker'])) : '';
         if ('' !== $marker && !wp_is_uuid($marker, 4)) wp_send_json_error(array('code' => 'invalid_sync_marker'), 400);
-        wp_send_json_success($this->catalog_sync_view($marker));
+        wp_send_json_success($this->catalog_status_details($this->catalog_sync_view($marker)));
     }
 
     public function ajax_sync_products_step() {
@@ -930,7 +1014,7 @@ final class ReplyNextAI_Plugin {
             $progress['phase'] = 'running';
             $progress['message'] = __('Another sync request is finishing. Waiting before continuing…', 'replynext-ai-chat-assistant-for-woocommerce');
         }
-        wp_send_json_success($progress);
+        wp_send_json_success($this->catalog_status_details($progress));
     }
 
     private function catalog_worker_running() {
@@ -945,7 +1029,70 @@ final class ReplyNextAI_Plugin {
 
     private function catalog_progress() {
         $data = get_transient(self::CATALOG_PROGRESS_TRANSIENT);
+        if (!is_array($data)) {
+            $last = $this->last_catalog_success();
+            if ($last) return $this->completed_catalog_status($last);
+        }
         return is_array($data) ? $data : array('phase' => 'idle', 'message' => '', 'marker' => '');
+    }
+
+    private function last_catalog_success() {
+        $last = get_option(self::CATALOG_LAST_SUCCESS_OPTION, false);
+        return is_array($last) && isset($last['count'], $last['completed_at'], $last['marker']) ? $last : false;
+    }
+
+    private function completed_catalog_status($last) {
+        return array(
+            'phase' => 'completed',
+            /* translators: %d: number of products synchronized. */
+            'message' => sprintf(__('Last sync completed: %d products.', 'replynext-ai-chat-assistant-for-woocommerce'), $last['count']),
+            'marker' => $last['marker'],
+        );
+    }
+
+    private function catalog_is_dirty() {
+        return '1' === get_option(self::CATALOG_DIRTY_OPTION, '0') || (bool) get_transient(self::CATALOG_DIRTY_TRANSIENT);
+    }
+
+    private function catalog_is_manual($checkpoint) {
+        // Older checkpoints do not record their owner. Keep them resumable.
+        return is_array($checkpoint) && 'background' !== ($checkpoint['mode'] ?? '');
+    }
+
+    private function catalog_has_background_work($checkpoint) {
+        if (is_array($checkpoint)) return 'manual' !== ($checkpoint['mode'] ?? '');
+        return $this->catalog_is_dirty();
+    }
+
+    private function catalog_status_details($status) {
+        $checkpoint = $this->catalog_checkpoint();
+        $status['can_step'] = $this->catalog_is_manual($checkpoint);
+        $status['last_success'] = '';
+        $status['background'] = '';
+        $last = $this->last_catalog_success();
+        if ($last) {
+            $date = wp_date(get_option('date_format', 'F j, Y') . ' ' . get_option('time_format', 'g:i a'), (int) $last['completed_at']);
+            $status['last_success'] = 'completed' === $status['phase'] && $status['marker'] === $last['marker']
+                /* translators: %s: local date and time of the last successful sync. */
+                ? sprintf(__('Completed at %s', 'replynext-ai-chat-assistant-for-woocommerce'), $date)
+                /* translators: 1: number of products; 2: local date and time of the last successful sync. */
+                : sprintf(__('Last successful sync: %1$d products · %2$s', 'replynext-ai-chat-assistant-for-woocommerce'), $last['count'], $date);
+        }
+        $background_checkpoint = is_array($checkpoint) && !$status['can_step'];
+        $dirty = $this->catalog_is_dirty();
+        if ($background_checkpoint || $dirty) {
+            $scheduled = wp_next_scheduled('replynextai_deferred_product_sync');
+            if (($background_checkpoint || !is_array($checkpoint)) && $this->catalog_worker_running()) {
+                $status['background'] = __('Updating the catalog in the background.', 'replynext-ai-chat-assistant-for-woocommerce');
+            } elseif ($scheduled && (int) $scheduled < time() - 90) {
+                $status['background'] = __('Background update is delayed. Use Sync Catalog Now if you want to update immediately.', 'replynext-ai-chat-assistant-for-woocommerce');
+            } elseif ($scheduled || $this->catalog_queue_claim_pending()) {
+                $status['background'] = __('A background catalog update is scheduled.', 'replynext-ai-chat-assistant-for-woocommerce');
+            } else {
+                $status['background'] = __('Product changes are waiting to sync. Use Sync Catalog Now to update the catalog.', 'replynext-ai-chat-assistant-for-woocommerce');
+            }
+        }
+        return $status;
     }
 
     private function record_catalog_progress($phase, $message) {
@@ -957,35 +1104,41 @@ final class ReplyNextAI_Plugin {
 
     private function catalog_sync_view($after = null) {
         $progress = $this->catalog_progress();
+        $checkpoint = $this->catalog_checkpoint();
         $done = in_array($progress['phase'], array('completed', 'failed'), true);
+        $active = in_array($progress['phase'], array('queued', 'running'), true);
+        if (null === $after) {
+            if ($this->catalog_is_manual($checkpoint)) {
+                if ($active || 'failed' === $progress['phase']) return $progress;
+                return array('phase' => 'failed', 'message' => __('Sync is paused. Click Sync Catalog Now to resume from the saved batch.', 'replynext-ai-chat-assistant-for-woocommerce'), 'marker' => $progress['marker']);
+            }
+            // Rendering the page never turns a queued cron callback into a
+            // browser-driven batch. Show the last result independently.
+            $last = $this->last_catalog_success();
+            if ($last && (is_array($checkpoint) || ($this->catalog_is_dirty() && 'failed' === $progress['phase']))) return $this->completed_catalog_status($last);
+            if ($done && !is_array($checkpoint)) return $progress;
+            if ($last) return $this->completed_catalog_status($last);
+            $legacy = get_transient('replynextai_last_sync');
+            return array('phase' => 'idle', 'message' => is_string($legacy) ? $legacy : '', 'marker' => $progress['marker']);
+        }
         // The browser that started a sync must see a new result, never the
         // preceding run's product count. Before following a job, show the last result.
-        if ($done && null !== $after && $progress['marker'] !== $after) return $progress;
+        if ($done && $progress['marker'] !== $after) return $progress;
         if ($this->catalog_worker_running()) {
             return 'running' === $progress['phase'] ? $progress : array('phase' => 'running', 'message' => __('Syncing products…', 'replynext-ai-chat-assistant-for-woocommerce'), 'marker' => $progress['marker']);
         }
-        if ($this->catalog_checkpoint() && in_array($progress['phase'], array('queued', 'running'), true)) return $progress;
-        if ('' === $after && $done) return $progress;
-        $scheduled = wp_next_scheduled('replynextai_deferred_product_sync');
-        if ($scheduled && (int) $scheduled < time() - 90) {
-            return array('phase' => 'failed', 'message' => __('The background sync has not started. Click Sync Products Now to process it directly.', 'replynext-ai-chat-assistant-for-woocommerce'), 'marker' => $progress['marker']);
-        }
-        if ($scheduled || $this->catalog_queue_claim_pending()) {
-            return 'queued' === $progress['phase'] ? $progress : array('phase' => 'queued', 'message' => __('Product synchronization scheduled in the background.', 'replynext-ai-chat-assistant-for-woocommerce'), 'marker' => $progress['marker']);
-        }
-        if (in_array($progress['phase'], array('queued', 'running'), true)) {
+        if (is_array($checkpoint) && $active) return $progress;
+        if ($done) return $progress;
+        if ($active) {
             return array('phase' => 'failed', 'message' => __('Sync stopped before it could finish. Please try again.', 'replynext-ai-chat-assistant-for-woocommerce'), 'marker' => $progress['marker']);
         }
-        if (null !== $after) return array('phase' => 'queued', 'message' => __('Waiting for the current sync result…', 'replynext-ai-chat-assistant-for-woocommerce'), 'marker' => $progress['marker']);
-        if ($done) return $progress;
-        $legacy = get_transient('replynextai_last_sync');
-        return array('phase' => 'idle', 'message' => is_string($legacy) ? $legacy : '', 'marker' => $progress['marker']);
+        return array('phase' => 'queued', 'message' => __('Waiting for the current sync result…', 'replynext-ai-chat-assistant-for-woocommerce'), 'marker' => $progress['marker']);
     }
 
     public function schedule_product_sync($post_id, $post, $update) {
         if (wp_is_post_revision($post_id) || 'product' !== $post->post_type || (!$update && 'publish' !== $post->post_status)) return;
-        set_transient(self::CATALOG_DIRTY_TRANSIENT, '1', DAY_IN_SECONDS);
-        $this->queue_catalog_sync(60);
+        update_option(self::CATALOG_DIRTY_OPTION, '1', false);
+        $this->queue_catalog_sync(60, true);
     }
 
     private function queue_catalog_sync($delay = 60, $recover_stale_queue = false) {
@@ -994,11 +1147,11 @@ final class ReplyNextAI_Plugin {
         if (wp_next_scheduled('replynextai_deferred_product_sync')) return true;
         $claim = array('claimed_at' => time());
         if (!add_option(self::CATALOG_QUEUED_OPTION, $claim, '', 'no')) {
-            // A prior request may have died after setting the queue marker but
-            // before the cron event was saved. Only a deliberate admin retry
-            // may recover that orphaned marker; product-save workers never do.
-            if (!$recover_stale_queue || $this->catalog_worker_running() || $this->catalog_queue_claim_pending()) return false;
-            delete_option(self::CATALOG_QUEUED_OPTION);
+            // Recover an abandoned scheduler claim without removing one
+            // that another request has refreshed since we read it.
+            $previous = get_option(self::CATALOG_QUEUED_OPTION);
+            if (!$recover_stale_queue || !is_array($previous) || (int) ($previous['claimed_at'] ?? 0) > time() - 15) return false;
+            if (!$this->compare_catalog_option(self::CATALOG_QUEUED_OPTION, $previous)) return false;
             if (!add_option(self::CATALOG_QUEUED_OPTION, $claim, '', 'no')) return false;
         }
         $scheduled = wp_schedule_single_event(time() + max(1, (int) $delay), 'replynextai_deferred_product_sync');
@@ -1059,13 +1212,19 @@ final class ReplyNextAI_Plugin {
     public function sync_products($manual = false, $marker = null) {
         $lock_token = $this->acquire_catalog_lock();
         if (!$lock_token) {
-            if (!$manual) $this->queue_catalog_sync(60);
+            if (!$manual && $this->catalog_has_background_work($this->catalog_checkpoint())) $this->queue_catalog_sync(60);
             return false;
         }
         try {
             $progress = $this->catalog_progress();
-            if ($manual && null !== $marker && ($marker !== $progress['marker'] || in_array($progress['phase'], array('completed', 'failed'), true))) return true;
-            if (!$manual) delete_option(self::CATALOG_QUEUED_OPTION);
+            $checkpoint = $this->catalog_checkpoint();
+            if ($manual && null !== $marker && (!$this->catalog_is_manual($checkpoint) || $marker !== $progress['marker'] || in_array($progress['phase'], array('completed', 'failed'), true))) return true;
+            if (!$manual) {
+                delete_option(self::CATALOG_QUEUED_OPTION);
+                // A late or orphaned cron callback must not start a fresh
+                // catalog run, or take over a manually started checkpoint.
+                if (!$this->catalog_has_background_work($checkpoint)) return true;
+            }
             return $this->sync_catalog_batch($manual, $manual && null === $marker);
         } catch (Throwable $ignored) {
             $this->record_catalog_progress('failed', __('Product sync stopped unexpectedly. Please try again.', 'replynext-ai-chat-assistant-for-woocommerce'));
@@ -1095,13 +1254,17 @@ final class ReplyNextAI_Plugin {
     }
 
     private function replace_catalog_lock($expected, $replacement) {
+        return $this->compare_catalog_option(self::CATALOG_LOCK_OPTION, $expected, $replacement);
+    }
+
+    private function compare_catalog_option($option, $expected, $replacement = array()) {
         global $wpdb;
         if (!$replacement) {
-            $changed = $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name=%s AND BINARY option_value=BINARY %s", self::CATALOG_LOCK_OPTION, maybe_serialize($expected)));
+            $changed = $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name=%s AND BINARY option_value=BINARY %s", $option, maybe_serialize($expected)));
         } else {
-            $changed = $wpdb->query($wpdb->prepare("UPDATE {$wpdb->options} SET option_value=%s WHERE option_name=%s AND BINARY option_value=BINARY %s", maybe_serialize($replacement), self::CATALOG_LOCK_OPTION, maybe_serialize($expected)));
+            $changed = $wpdb->query($wpdb->prepare("UPDATE {$wpdb->options} SET option_value=%s WHERE option_name=%s AND BINARY option_value=BINARY %s", maybe_serialize($replacement), $option, maybe_serialize($expected)));
         }
-        wp_cache_delete(self::CATALOG_LOCK_OPTION, 'options');
+        wp_cache_delete($option, 'options');
         wp_cache_delete('notoptions', 'options');
         return 1 === $changed;
     }
@@ -1118,8 +1281,10 @@ final class ReplyNextAI_Plugin {
         // Existing checkpoints used 100 rows per page. Do not change their offset.
         $batch_size = 20 === (int) ($state['batch_size'] ?? 100) ? 20 : 100;
         if ($restart) $state['attempts'] = 0;
+        $state['mode'] = $manual ? 'manual' : 'background';
         if (1 === (int) $state['page'] && empty($state['started'])) {
             delete_transient(self::CATALOG_DIRTY_TRANSIENT);
+            delete_option(self::CATALOG_DIRTY_OPTION);
             $state['started'] = true;
         }
         update_option(self::CATALOG_CHECKPOINT_OPTION, $state, false);
@@ -1172,7 +1337,12 @@ final class ReplyNextAI_Plugin {
             $total_synced += $body['synced'];
         }
         if (count($batch_products) === $batch_size || ($manual && $products)) {
-            update_option(self::CATALOG_CHECKPOINT_OPTION, array('sync_id' => $sync_id, 'page' => $page + 1, 'total_synced' => $total_synced, 'started' => true, 'binding' => $binding, 'batch_size' => $batch_size, 'finalizing' => count($batch_products) < $batch_size), false);
+            $state['page'] = $page + 1;
+            $state['total_synced'] = $total_synced;
+            $state['batch_size'] = $batch_size;
+            $state['finalizing'] = count($batch_products) < $batch_size;
+            unset($state['attempts']);
+            update_option(self::CATALOG_CHECKPOINT_OPTION, $state, false);
             if (!$manual && !$this->queue_catalog_sync(5)) {
                 $this->record_catalog_progress('failed', __('The next product batch could not be scheduled. Try again to continue.', 'replynext-ai-chat-assistant-for-woocommerce'));
                 return false;
@@ -1191,11 +1361,19 @@ final class ReplyNextAI_Plugin {
         $finished = array('sync_id' => $state['sync_id'], 'sync_complete' => true, 'products' => array());
         if (!$this->send_catalog_batch($o, '/api/wordpress/products', array('siteUrl' => home_url('/')) + $finished)
             || !$this->send_catalog_batch($o, '/api/wordpress/catalog', $finished)) return $this->retry_catalog_batch($state, $manual);
+        $count = absint($state['total_synced']);
+        /* translators: %d: number of products synchronized. */
+        $done = $this->record_catalog_progress('completed', sprintf(__('Last sync completed: %d products.', 'replynext-ai-chat-assistant-for-woocommerce'), $count));
+        update_option(self::CATALOG_LAST_SUCCESS_OPTION, array('count' => $count, 'completed_at' => time(), 'marker' => $done['marker']), false);
         delete_option(self::CATALOG_CHECKPOINT_OPTION);
         delete_transient(self::CATALOG_STATE_TRANSIENT);
-        if (get_transient(self::CATALOG_DIRTY_TRANSIENT)) $this->queue_catalog_sync(60);
-        /* translators: %d: number of products synchronized. */
-        $this->record_catalog_progress('completed', sprintf(__('Last sync completed: %d products.', 'replynext-ai-chat-assistant-for-woocommerce'), $state['total_synced']));
+        if (!$this->catalog_is_dirty()) {
+            wp_clear_scheduled_hook('replynextai_deferred_product_sync');
+            delete_option(self::CATALOG_QUEUED_OPTION);
+        }
+        // A product saved during the scan or while clearing an old event
+        // needs a new refresh. Do not clear that change marker here.
+        if ($this->catalog_is_dirty()) $this->queue_catalog_sync(60, true);
         delete_transient('replynextai_status_cache');
         return true;
     }
@@ -1285,11 +1463,11 @@ final class ReplyNextAI_Plugin {
         return sprintf('<div class="rn-contact-float rn-contact-%s" data-rn-contact-float><div class="rn-contact-menu" data-rn-contact-menu>%s</div><button type="button" class="%s" aria-expanded="false" aria-label="%s" title="%s" data-rn-contact-toggle style="--rn-contact-color:%s;--rn-contact-text:%s;background:%s;color:%s;width:%s;padding:%s;display:flex;gap:8px;align-items:center;justify-content:center"><span class="rn-contact-main-icon">%s</span>%s</button></div>', 'right' === $o['whatsapp_position'] ? 'right' : 'left', $menu, esc_attr($main_class), esc_attr($main_label), esc_attr($main_label), esc_attr($o['contact_color']), esc_attr($o['contact_text_color']), esc_attr($o['contact_color']), esc_attr($o['contact_text_color']), esc_attr($width), esc_attr($padding), $icon_markup, $main_label_markup);
     }
 
-    public function ai_shortcode($attributes) {
+    public function ai_shortcode() {
         $o = $this->options();
-        $a = shortcode_atts(array('company_id' => $o['company_id'], 'server_url' => $o['server_url']), $attributes, 'replynextai_chat');
-        $config = array_merge($o, array('company_id' => preg_replace('/[^0-9]/', '', (string) $a['company_id']), 'server_url' => untrailingslashit(esc_url_raw($a['server_url']))));
-        if (!$this->enqueue_ai($config) && current_user_can('manage_options')) return '<p class="replynextai-chat-error">' . esc_html__('ReplyNext AI Chat is not configured.', 'replynext-ai-chat-assistant-for-woocommerce') . '</p>';
+        // A shortcode displays the verified site connection; post content
+        // cannot choose a different destination for its credentials.
+        if (!$this->enqueue_ai($o) && current_user_can('manage_options')) return '<p class="replynextai-chat-error">' . esc_html__('ReplyNext AI Chat is not configured.', 'replynext-ai-chat-assistant-for-woocommerce') . '</p>';
         return '<span class="replynextai-chat-shortcode" aria-hidden="true"></span>';
     }
 
@@ -1297,7 +1475,7 @@ final class ReplyNextAI_Plugin {
         if ($this->ai_config) return true;
         $server_url = isset($config['server_url']) ? untrailingslashit(esc_url_raw($config['server_url'])) : '';
         if (!$server_url || !wp_http_validate_url($server_url) || empty($config['api_token'])) return false;
-        $widget_id = sanitize_text_field((string) get_option('replynextai_widget_id', ''));
+        $widget_id = $this->saved_widget_id($config);
         if (!$widget_id) $widget_id = $this->provision_widget($config);
         if (!$widget_id) return false;
         $this->ai_config = array(
@@ -1312,37 +1490,35 @@ final class ReplyNextAI_Plugin {
         return true;
     }
 
+    private function saved_widget_id($config) {
+        // Sites upgraded from 1.4.8 keep working without another connection test.
+        $widget_id = ($config['connection_widget_id'] ?? '') ?: get_option('replynextai_widget_id', '');
+        return sanitize_text_field((string) $widget_id);
+    }
+
+    private function request_ai_widget($config) {
+        $response = $this->wordpress_connection_request($config, 'widget');
+        if (isset($response['notice'])) return $response;
+        $widget_id = $response['body']['widgetId'] ?? '';
+        $widget_id = is_string($widget_id) ? sanitize_text_field($widget_id) : '';
+        return $widget_id ? array('widget_id' => $widget_id) : array('notice' => 'widget_error');
+    }
+
     private function provision_widget($config) {
-        $this->last_widget_provision_error = '';
-        $server_url = isset($config['server_url']) ? untrailingslashit(esc_url_raw($config['server_url'])) : '';
-        if (!$server_url || !wp_http_validate_url($server_url) || empty($config['api_token'])) {
-            $this->last_widget_provision_error = 'authorization';
-            return '';
-        }
+        if (0 !== stripos($config['server_url'], 'https://') || empty($config['api_token'])) return '';
         $lock_token = $this->acquire_lock(self::PROVISION_LOCK_OPTION, 30);
-        if (!$lock_token) {
-            $this->last_widget_provision_error = 'busy';
-            return '';
-        }
+        if (!$lock_token) return '';
         try {
-        $provision = wp_remote_post($server_url . '/api/wordpress/widget', array(
-            'timeout' => 8,
-            'headers' => array('Authorization' => 'Bearer ' . $config['api_token'], 'Content-Type' => 'application/json'),
-            'body' => wp_json_encode(array('siteUrl' => home_url('/'))),
-        ));
-        if (is_wp_error($provision)) {
-            $this->last_widget_provision_error = 'authorization';
-            return '';
-        }
-        $body = json_decode(wp_remote_retrieve_body($provision), true);
-        if (200 !== wp_remote_retrieve_response_code($provision)) {
-            $this->last_widget_provision_error = is_array($body) && isset($body['code']) && 'WORDPRESS_WIDGET_REVOKED' === $body['code'] ? 'revoked' : 'authorization';
-            return '';
-        }
-        $widget_id = is_array($body) && !empty($body['widgetId']) ? sanitize_text_field($body['widgetId']) : '';
-        if (!$widget_id) $this->last_widget_provision_error = 'authorization';
-        if ($widget_id) update_option('replynextai_widget_id', $widget_id, false);
-        return $widget_id;
+            // Re-check after taking the shared lock so an older frontend
+            // request cannot overwrite a newly verified connection.
+            $current = $this->options();
+            if ($current['api_token'] !== $config['api_token'] || $current['server_url'] !== $config['server_url']) return '';
+            $saved = $this->saved_widget_id($current);
+            if ($saved) return $saved;
+            $widget = $this->request_ai_widget($current);
+            if (empty($widget['widget_id'])) return '';
+            update_option('replynextai_widget_id', $widget['widget_id'], false);
+            return $widget['widget_id'];
         } finally {
             $this->release_lock(self::PROVISION_LOCK_OPTION, $lock_token);
         }

@@ -64,20 +64,7 @@ expect_contact_save('1' === $saved['messenger_show_label'], 'rendered channel sh
 expect_contact_save('1' === $saved['call_show_label'], 'rendered channel show-label checkbox saves true');
 
 $stored_options = array_merge(ReplyNextAI_Plugin::defaults(), array('server_url' => 'https://replynextai.com', 'api_token' => 'private-test-token', 'company_id' => '0', 'ai_enabled' => '1'));
-$method = new ReflectionMethod('ReplyNextAI_Plugin', 'save_verified_company');
-expect_contact_save($method->invoke($plugin, $stored_options, '12'), 'authenticated company binding survives the WordPress option sanitizer');
-expect_contact_save('12' === $stored_options['company_id'] && '1' === $stored_options['ai_enabled'], 'authenticated save preserves company and unrelated settings');
-expect_contact_save($method->invoke($plugin, $stored_options, '12'), 'unchanged already-saved binding remains successful when update_option returns false');
-$form = $plugin->sanitize_options(array_merge($stored_options, array('company_id' => '99')));
-expect_contact_save('12' === $form['company_id'], 'browser-submitted company id cannot alter authenticated binding');
-$simulate_save_failure = true;
-expect_contact_save(!$method->invoke($plugin, $stored_options, '13'), 'failed database write does not report a successful binding');
-$simulate_save_failure = false;
-expect_contact_save(!$method->invoke($plugin, $stored_options, '0'), 'zero is not a verified company');
-$simulate_save_exception = true;
-expect_contact_save(!$method->invoke($plugin, $stored_options, '13'), 'storage exceptions fail safely');
-$simulate_save_exception = false;
-$form = $plugin->sanitize_options(array_merge($stored_options, array('company_id' => '99')));
-expect_contact_save('12' === $form['company_id'], 'exception clears the server-only override');
+$form = $plugin->sanitize_options(array_merge($stored_options, array('company_id' => '99', 'server_url' => 'https://elsewhere.example', 'api_token' => 'unsaved-token')));
+expect_contact_save('0' === $form['company_id'] && 'https://replynextai.com' === $form['server_url'] && 'private-test-token' === $form['api_token'], 'ordinary settings forms cannot change the saved connection');
 
 echo "PASS: Contact Channels save behavior\n";

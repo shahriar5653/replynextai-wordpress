@@ -8,10 +8,13 @@
     var button = card.querySelector('[data-rn-sync-submit]');
     var spinner = card.querySelector('[data-rn-sync-spinner]');
     var label = card.querySelector('[data-rn-sync-message]');
+    var lastSuccess = card.querySelector('[data-rn-sync-last]');
+    var background = card.querySelector('[data-rn-sync-background]');
     var nonce = form && form.querySelector('input[name="_wpnonce"]');
     if (!button || !spinner || !label || !nonce || button.dataset.available !== '1') return;
 
     var marker = card.dataset.marker || '';
+    var canStep = card.dataset.canStep === '1';
     var busy = false;
     var timer;
     var failures = 0;
@@ -19,7 +22,7 @@
     var recoveringStart = false;
     var isPending = function (phase) { return phase === 'queued' || phase === 'running'; };
 
-    function render(phase, message) {
+    function render(phase, message, data) {
       busy = isPending(phase);
       card.dataset.phase = phase;
       spinner.hidden = !busy;
@@ -27,6 +30,15 @@
       button.setAttribute('aria-busy', String(busy));
       button.textContent = busy ? button.dataset.busyLabel : button.dataset.idleLabel;
       if (label.textContent !== message) label.textContent = message;
+      if (data && typeof data.can_step === 'boolean') canStep = data.can_step;
+      if (data && lastSuccess && typeof data.last_success === 'string') {
+        lastSuccess.textContent = data.last_success;
+        lastSuccess.hidden = !data.last_success;
+      }
+      if (data && background && typeof data.background === 'string') {
+        background.textContent = data.background;
+        background.hidden = !data.background;
+      }
     }
 
     async function request(action, watchMarker) {
@@ -52,13 +64,13 @@
           return;
         }
         try {
-          var result = await request(marker && !recoveringStart ? 'replynextai_sync_products_step' : 'replynextai_sync_products_status', marker);
+          var result = await request(marker && canStep && !recoveringStart ? 'replynextai_sync_products_step' : 'replynextai_sync_products_status', marker);
           if (recoveringStart && result.marker === marker) throw new Error('Start not yet confirmed');
           recoveringStart = false;
           if (result.marker && result.marker !== marker) startedAt = Date.now();
           marker = result.marker || marker;
           failures = 0;
-          render(result.phase, result.message);
+          render(result.phase, result.message, result);
           if (busy) follow(result.phase === 'running' ? 4000 : 1500);
         } catch (error) {
           if (++failures < 3) follow(4000);
@@ -77,7 +89,7 @@
       try {
         var result = await request('replynextai_sync_products');
         marker = typeof result.marker === 'string' ? result.marker : '';
-        render(result.phase, result.message);
+        render(result.phase, result.message, result);
         if (busy) follow(1600);
       } catch (error) {
         // Recover the server's checkpoint without initiating another run.
@@ -86,7 +98,7 @@
       }
     });
 
-    if (isPending(card.dataset.phase)) {
+    if (canStep && isPending(card.dataset.phase)) {
       startedAt = Date.now();
       render(card.dataset.phase, label.textContent);
       follow(1600);

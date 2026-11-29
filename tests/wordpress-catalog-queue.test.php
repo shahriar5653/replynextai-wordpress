@@ -7,7 +7,7 @@ $checks = array(
     'manual AJAX executes the shared worker' => strpos($source, '$this->sync_products(true, $marker)') !== false,
     'automatic sync still uses cron' => strpos($source, 'if (!$manual && !$this->queue_catalog_sync(5))') !== false,
     'existing event is recognized' => strpos($source, "wp_next_scheduled('replynextai_deferred_product_sync')") !== false,
-    'only inactive orphaned markers can be recovered manually' => strpos($source, 'if (!$recover_stale_queue || $this->catalog_worker_running() || $this->catalog_queue_claim_pending()) return false;') !== false,
+    'orphaned queue markers are reclaimed only after expiry and a compare-and-delete' => strpos($source, "['claimed_at'] ?? 0) > time() - 15") !== false && strpos($source, '$this->compare_catalog_option(self::CATALOG_QUEUED_OPTION, $previous)') !== false,
     'cron scheduling failure clears queue marker' => strpos($source, 'delete_option(self::CATALOG_QUEUED_OPTION);') !== false,
 );
 

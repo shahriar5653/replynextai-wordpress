@@ -8,6 +8,8 @@ $transients = array();
 $scheduled = false;
 $schedule_calls = 0;
 $schedule_fails = false;
+$clear_fails = false;
+$edit_during_clear = false;
 $reads = array();
 $requests = array();
 $allowed = true;
@@ -49,6 +51,15 @@ function wp_generate_uuid4() { global $marker_index; return '00000000-0000-4000-
 function wp_is_uuid($value, $version) { return $version === 4 && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/D', $value); }
 function wp_next_scheduled($hook) { global $scheduled; return $scheduled; }
 function wp_schedule_single_event($when, $hook) { global $scheduled, $schedule_calls, $schedule_fails; $schedule_calls++; if ($schedule_fails) return false; $scheduled = $when; return true; }
+function wp_clear_scheduled_hook($hook) {
+    global $scheduled, $clear_fails, $edit_during_clear;
+    if ($edit_during_clear) update_option(ReplyNextAI_Plugin::CATALOG_DIRTY_OPTION, '1', false);
+    if ($clear_fails) return false;
+    $scheduled = false;
+    return 1;
+}
+function wp_date($format, $timestamp) { return gmdate($format, $timestamp); }
+function wp_is_post_revision($id) { return false; }
 function current_user_can($capability) { global $allowed; return $capability === 'manage_options' && $allowed; }
 function check_ajax_referer($action, $parameter, $die) { global $nonce_ok; return $nonce_ok && $action === 'replynextai_sync_products' && $parameter === '_ajax_nonce' && !$die; }
 function sanitize_text_field($value) { return trim(strip_tags($value)); }
@@ -119,7 +130,8 @@ $step = array($plugin, 'ajax_sync_products_step');
 $checkpoint = ReplyNextAI_Plugin::CATALOG_CHECKPOINT_OPTION;
 $schedule_fails = true;
 $scheduled = time() - 100;
-sync_assert(strpos(call_catalog_ajax($status)->body['message'], 'has not started') !== false, 'overdue background job can be bypassed');
+update_option(ReplyNextAI_Plugin::CATALOG_DIRTY_OPTION, '1', false);
+sync_assert(strpos(call_catalog_ajax($status)->body['background'], 'is delayed') !== false, 'overdue real background update is reported separately');
 $part = call_catalog_ajax($start)->body;
 sync_assert($part['phase'] === 'queued' && strpos($part['message'], '20 products so far') !== false && $reads === array('running'), 'manual AJAX runs first 20 despite unavailable cron');
 sync_assert($schedule_calls === 0 && count($requests) === 2, 'no cron needed and no early completion');
@@ -162,6 +174,56 @@ call_catalog_ajax($step);
 $product_count = 21;
 $schedule_fails = false;
 $scheduled = false;
+update_option(ReplyNextAI_Plugin::CATALOG_DIRTY_OPTION, '1', false);
 sync_assert(tick_catalog() && $scheduled && $schedule_calls === 1, 'automatic worker still schedules next batch');
 sync_assert(tick_catalog() && call_catalog_ajax($status)->body['phase'] === 'completed', 'automatic worker can complete');
-echo "PASS: manual and cron lifecycles, authentication, lock recovery, idempotent replay, retry and completion\n";
+
+// Reproduce the 150-product store with an old, overdue event still in queue.
+$product_count = 150;
+$scheduled = time() - 100;
+update_option(ReplyNextAI_Plugin::CATALOG_DIRTY_OPTION, '1', false);
+$_POST = array();
+$result = call_catalog_ajax($start)->body;
+$manual_requests = count($requests);
+sync_assert($result['can_step'] && tick_catalog() && count($requests) === $manual_requests, 'a stale cron event cannot take over a manual checkpoint');
+$scheduled = time() - 100;
+$clear_fails = true; // Also prove that a missed WP-Cron cancellation cannot cause a second sync.
+for ($i = 0; $i < 9 && $result['phase'] === 'queued'; $i++) {
+    $_POST = array('marker' => $result['marker']);
+    $result = call_catalog_ajax($step)->body;
+}
+sync_assert($result['phase'] === 'completed' && $result['message'] === 'Last sync completed: 150 products.' && !$result['background'], 'old cron warning cannot hide completed 150-product result');
+$last_success = get_option(ReplyNextAI_Plugin::CATALOG_LAST_SUCCESS_OPTION);
+sync_assert($last_success['count'] === 150 && $last_success['completed_at'] > 0 && $last_success['marker'] === $result['marker'], 'verified finalization persists count, completion time and marker');
+$view = new ReflectionMethod('ReplyNextAI_Plugin', 'catalog_sync_view');
+$view->setAccessible(true);
+delete_transient($progress_key);
+delete_transient('replynextai_last_sync');
+$before = count($requests);
+sync_assert($view->invoke($plugin)['phase'] === 'completed' && count($requests) === $before, 'page reopening uses permanent result and sends no batch');
+sync_assert(tick_catalog() && count($requests) === $before, 'an orphaned background callback cannot upload products after completion');
+$clear_fails = false;
+
+// A genuine change can run in the background, but cannot be picked up
+// automatically by stepping from a newly opened browser tab.
+$product_count = 21;
+$plugin->schedule_product_sync(7, (object) array('post_type' => 'product', 'post_status' => 'publish'), true);
+sync_assert($scheduled && $view->invoke($plugin)['phase'] === 'completed', 'a real product edit schedules a refresh without replacing the visible success');
+sync_assert(tick_catalog() && $scheduled, 'real product edit starts a new background run');
+$pending = call_catalog_ajax($status)->body;
+sync_assert(!$pending['can_step'] && !empty($pending['background']), 'background work stays separately labeled');
+$before = count($requests);
+$_POST = array('marker' => $pending['marker']);
+call_catalog_ajax($step);
+sync_assert(count($requests) === $before, 'browser step cannot take over background sync');
+sync_assert(tick_catalog() && !$scheduled && !isset($options[$checkpoint]), 'background refresh finishes without leaving old scheduled work');
+
+// A change that arrives exactly while the old queue is being cleared
+// still gets a fresh scheduled task.
+$product_count = 1;
+$edit_during_clear = true;
+$part = call_catalog_ajax($start)->body;
+$_POST = array('marker' => $part['marker']);
+$done = call_catalog_ajax($step)->body;
+sync_assert($done['phase'] === 'completed' && $scheduled && '1' === get_option(ReplyNextAI_Plugin::CATALOG_DIRTY_OPTION), 'product changes arriving during cleanup survive and are rescheduled');
+echo "PASS: manual and cron lifecycles, 150-product completion, durable history, stale queue safety and real edit recovery\n";

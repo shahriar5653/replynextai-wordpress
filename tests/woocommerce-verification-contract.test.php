@@ -8,6 +8,9 @@ function home_url($path) { return 'https://store.example/'; }
 function absint($value) { return abs((int) $value); }
 function wp_json_encode($value) { return json_encode($value); }
 function sanitize_text_field($value) { return strip_tags((string) $value); }
+function esc_url_raw($value, $protocols) { return $value ?: ''; }
+function get_permalink($id) { return $id === 372 ? 'https://store.example/product/canonical/' : false; }
+function wp_get_attachment_image_url($id, $size) { return $id === 101 ? 'https://cdn.store.example/product.jpg' : false; }
 function get_post_type($id) { return $id === 372 ? 'product' : false; }
 function get_post_field($field, $id) { return ''; }
 function wc_get_product($id) { return $id === 372 ? new VerificationProduct() : false; }
@@ -24,6 +27,7 @@ class WP_REST_Response {
 }
 class VerificationProduct {
     function get_id() { return 372; } function get_type() { return 'simple'; }
+    function get_image_id() { return 101; }
     function is_type($type) { return false; } function get_attributes() { return array(); }
     function get_name() { return 'Test Product'; } function get_status() { return 'publish'; }
     function get_short_description() { return '<p>Storefront description.</p>[test]'; }
