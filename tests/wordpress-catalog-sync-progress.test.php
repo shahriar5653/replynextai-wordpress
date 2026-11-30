@@ -101,7 +101,7 @@ function wc_get_products($params) {
     $first = ($params['page'] - 1) * $params['limit'] + 1;
     $products = array();
     for ($i = $first; $i <= min($product_count, $first + $params['limit'] - 1); $i++) $products[] = new CatalogTestProduct($i);
-    return (object) array('products' => $products);
+    return (object) array('products' => $products, 'total' => $product_count);
 }
 function wp_remote_post($url, $request) {
     global $requests, $fail_index;
@@ -195,6 +195,8 @@ for ($i = 0; $i < 9 && $result['phase'] === 'queued'; $i++) {
 sync_assert($result['phase'] === 'completed' && $result['message'] === 'Last sync completed: 150 products.' && !$result['background'], 'old cron warning cannot hide completed 150-product result');
 $last_success = get_option(ReplyNextAI_Plugin::CATALOG_LAST_SUCCESS_OPTION);
 sync_assert($last_success['count'] === 150 && $last_success['completed_at'] > 0 && $last_success['marker'] === $result['marker'], 'verified finalization persists count, completion time and marker');
+$completed_request = end($requests);
+sync_assert(substr($completed_request[0], -8) === '/catalog' && $completed_request[1]['sync_product_count'] === 150 && $completed_request[1]['sync_started_at'] <= time(), 'a clean completed index includes snapshot proof');
 $view = new ReflectionMethod('ReplyNextAI_Plugin', 'catalog_sync_view');
 $view->setAccessible(true);
 delete_transient($progress_key);

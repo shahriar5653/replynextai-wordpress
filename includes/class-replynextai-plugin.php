@@ -105,6 +105,7 @@ final class ReplyNextAI_Plugin {
         add_action('wp_ajax_replynextai_sync_products_status', array($this, 'ajax_sync_products_status'));
         add_action('wp_ajax_replynextai_sync_products_step', array($this, 'ajax_sync_products_step'));
         add_action('save_post_product', array($this, 'schedule_product_sync'), 20, 3);
+        add_action('deleted_post', array($this, 'schedule_product_sync'), 20, 2);
         add_action('replynextai_deferred_product_sync', array($this, 'sync_products'));
         add_action('rest_api_init', array($this, 'register_commerce_routes'));
         add_action('woocommerce_order_status_changed', array($this, 'send_chat_order_status_update'), 10, 3);
@@ -1060,7 +1061,7 @@ final class ReplyNextAI_Plugin {
     }
 
     private function catalog_has_background_work($checkpoint) {
-        if (is_array($checkpoint)) return 'manual' !== ($checkpoint['mode'] ?? '');
+        if (is_array($checkpoint)) return 'manual' !== ($checkpoint['mode'] ?? '') && (int) ($checkpoint['attempts'] ?? 0) < 5;
         return $this->catalog_is_dirty();
     }
 
@@ -1135,7 +1136,7 @@ final class ReplyNextAI_Plugin {
         return array('phase' => 'queued', 'message' => __('Waiting for the current sync result…', 'replynext-ai-chat-assistant-for-woocommerce'), 'marker' => $progress['marker']);
     }
 
-    public function schedule_product_sync($post_id, $post, $update) {
+    public function schedule_product_sync($post_id, $post, $update = true) {
         if (wp_is_post_revision($post_id) || 'product' !== $post->post_type || (!$update && 'publish' !== $post->post_status)) return;
         update_option(self::CATALOG_DIRTY_OPTION, '1', false);
         $this->queue_catalog_sync(60, true);
@@ -1202,7 +1203,7 @@ final class ReplyNextAI_Plugin {
                 : __('ReplyNext did not confirm the batch. Check the plugin connection and your host’s outbound HTTPS, then click Sync Products Now to resume.', 'replynext-ai-chat-assistant-for-woocommerce'));
             return false;
         }
-        $retry = $this->queue_catalog_sync(300);
+        $retry = $state['attempts'] < 5 && $this->queue_catalog_sync(min(1800, 300 * (2 ** ($state['attempts'] - 1))));
         $this->record_catalog_progress('failed', $retry
             ? __('Product sync did not finish. A background retry is scheduled.', 'replynext-ai-chat-assistant-for-woocommerce')
             : __('Product sync did not finish. Check your ReplyNext connection and try again.', 'replynext-ai-chat-assistant-for-woocommerce'));
@@ -1277,7 +1278,7 @@ final class ReplyNextAI_Plugin {
         }
         $state = $this->catalog_checkpoint();
         $binding = hash('sha256', wp_json_encode(array(home_url('/'), $o['server_url'], $o['api_token'])));
-        if (!is_array($state) || empty($state['sync_id']) || ($state['binding'] ?? '') !== $binding) $state = array('sync_id' => wp_generate_uuid4(), 'page' => 1, 'total_synced' => 0, 'binding' => $binding, 'batch_size' => 20);
+        if (!is_array($state) || empty($state['sync_id']) || ($state['binding'] ?? '') !== $binding) $state = array('sync_id' => wp_generate_uuid4(), 'page' => 1, 'total_synced' => 0, 'binding' => $binding, 'batch_size' => 20, 'snapshot_started_at' => time());
         // Existing checkpoints used 100 rows per page. Do not change their offset.
         $batch_size = 20 === (int) ($state['batch_size'] ?? 100) ? 20 : 100;
         if ($restart) $state['attempts'] = 0;
@@ -1297,10 +1298,19 @@ final class ReplyNextAI_Plugin {
         $index_products = array();
         $batch = wc_get_products(array('status' => 'publish', 'limit' => $batch_size, 'page' => $page, 'orderby' => 'ID', 'order' => 'ASC', 'paginate' => true, 'return' => 'objects'));
         if (!is_object($batch) || !isset($batch->products) || !is_array($batch->products)) return $this->retry_catalog_batch($state, $manual);
+        if (isset($batch->total)) {
+            $observed_total = absint($batch->total);
+            if (isset($state['snapshot_total']) && $state['snapshot_total'] !== $observed_total) {
+                unset($state['snapshot_started_at']);
+                update_option(self::CATALOG_DIRTY_OPTION, '1', false);
+            }
+            $state['snapshot_total'] = $observed_total;
+        }
         $batch_products = $batch->products;
         foreach ($batch_products as $product) {
             $image_id = $product->get_image_id();
             $category_names = wp_get_post_terms($product->get_id(), 'product_cat', array('fields' => 'names'));
+            if (!is_array($category_names)) return $this->retry_catalog_batch($state, $manual);
             $products[] = array(
                 'id' => $product->get_id(),
                 'name' => $product->get_name(),
@@ -1359,9 +1369,15 @@ final class ReplyNextAI_Plugin {
 
     private function finish_catalog_sync($o, $state, $manual) {
         $finished = array('sync_id' => $state['sync_id'], 'sync_complete' => true, 'products' => array());
-        if (!$this->send_catalog_batch($o, '/api/wordpress/products', array('siteUrl' => home_url('/')) + $finished)
-            || !$this->send_catalog_batch($o, '/api/wordpress/catalog', $finished)) return $this->retry_catalog_batch($state, $manual);
         $count = absint($state['total_synced']);
+        $index_finished = $finished;
+        $started = $state['snapshot_started_at'] ?? 0;
+        if ($started && $started >= time() - 7 * 86400 && !$this->catalog_is_dirty() && ($state['snapshot_total'] ?? -1) === $count) {
+            $index_finished['sync_started_at'] = $started;
+            $index_finished['sync_product_count'] = $count;
+        }
+        if (!$this->send_catalog_batch($o, '/api/wordpress/products', array('siteUrl' => home_url('/')) + $finished)
+            || !$this->send_catalog_batch($o, '/api/wordpress/catalog', $index_finished)) return $this->retry_catalog_batch($state, $manual);
         /* translators: %d: number of products synchronized. */
         $done = $this->record_catalog_progress('completed', sprintf(__('Last sync completed: %d products.', 'replynext-ai-chat-assistant-for-woocommerce'), $count));
         update_option(self::CATALOG_LAST_SUCCESS_OPTION, array('count' => $count, 'completed_at' => time(), 'marker' => $done['marker']), false);
