@@ -4,7 +4,7 @@ Tags: live chat, ai chatbot, customer support, woocommerce, whatsapp
 Requires at least: 6.0
 Tested up to: 7.1.5
 Requires PHP: 7.4
-Stable tag: 1.4.9
+Stable tag: 1.4.10
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,9 @@ extensions use the store's native checkout. Enable the desired payment-link
 options under ReplyNext AI > WooCommerce.
 
 == Changelog ==
+
+= 1.4.10 =
+* Include the current WooCommerce product permalink and image in the signed product-verification response for ReplyNext AI chat.
 
 = 1.4.9 =
 * Test & Connect verifies the URL and token entered in the form, then saves the connection only if widget authorization succeeds.
