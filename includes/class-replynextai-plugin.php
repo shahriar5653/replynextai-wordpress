@@ -958,6 +958,24 @@ final class ReplyNextAI_Plugin {
                 <?php if ($available) : ?>
                     <div class="rn-card">
                         <h2><?php esc_html_e('Chat payment links', 'replynext-ai-chat-assistant-for-woocommerce'); ?></h2>
+                        <?php
+                        require_once __DIR__ . '/class-replynextai-checkout.php';
+                        $readiness = ReplyNextAI_Checkout::admin_readiness($this->checkout_options());
+                        $reasons = array(
+                            'checkout_page_missing' => __('Assign a WooCommerce checkout page.', 'replynext-ai-chat-assistant-for-woocommerce'),
+                            'checkout_block' => __('This store uses Checkout Block. Customers must finish on the store website.', 'replynext-ai-chat-assistant-for-woocommerce'),
+                            'terms_unavailable' => __('WooCommerce requires terms, but the assigned terms page is missing, unpublished, or not securely reachable. Fix the page or use website checkout.', 'replynext-ai-chat-assistant-for-woocommerce'),
+                            'guest_checkout_disabled' => __('This store requires account registration. Use website checkout.', 'replynext-ai-chat-assistant-for-woocommerce'),
+                            'checkout_fields' => __('The checkout has required fields that chat cannot safely collect. Use website checkout.', 'replynext-ai-chat-assistant-for-woocommerce'),
+                            'payment_unavailable' => __('No supported chat payment option. Check WooCommerce COD or enable payment links below with an enabled gateway.', 'replynext-ai-chat-assistant-for-woocommerce'),
+                            'currency_precision' => __('The store’s price precision is not supported in chat. Use website checkout.', 'replynext-ai-chat-assistant-for-woocommerce'),
+                        );
+                        ?>
+                        <p><strong><?php esc_html_e('Chat checkout readiness:', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong>
+                            <?php echo esc_html(!empty($readiness['supported'])
+                                ? __('Store requirements passed. Portal permission is separate; shipping and payment are verified for each order.', 'replynext-ai-chat-assistant-for-woocommerce')
+                                : ($reasons[$readiness['reason'] ?? ''] ?? __('Store readiness could not be verified. Use website checkout.', 'replynext-ai-chat-assistant-for-woocommerce'))); ?>
+                        </p>
                         <form method="post" action="<?php echo esc_url(admin_url('options.php')); ?>">
                             <?php settings_fields('replynextai_woocommerce_group'); ?>
                             <label class="rn-check"><input type="checkbox" name="<?php echo esc_attr(self::CHAT_PAYMENT_LINKS_OPTION); ?>" value="1" <?php checked($payment_links, '1'); ?> /> <?php esc_html_e('Allow order-specific payment links when cash on delivery is disabled', 'replynext-ai-chat-assistant-for-woocommerce'); ?></label>

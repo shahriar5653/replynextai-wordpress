@@ -1,13 +1,17 @@
 <?php
 // Contract/native-runtime test doubles only; no WordPress DB or real orders.
 define('ABSPATH', __DIR__ . '/');
-$quote_test = array('block' => false, 'terms' => false, 'registration' => false, 'custom' => false, 'cod' => true, 'online' => false, 'online_available' => true, 'cod_rate' => '', 'extra_rate' => false, 'not_shippable' => false, 'digital' => false, 'fee' => 0, 'out_of_stock' => false, 'variation' => false, 'stock_checks' => array(), 'cart_session_hooks' => null, 'external_shipping' => false, 'calculations' => 0, 'calculation_error' => false);
+$quote_test = array('block' => false, 'terms' => false, 'terms_page_id' => 7, 'terms_page_status' => 'publish', 'registration' => false, 'custom' => false, 'cod' => true, 'online' => false, 'online_available' => true, 'cod_rate' => '', 'extra_rate' => false, 'not_shippable' => false, 'digital' => false, 'fee' => 0, 'out_of_stock' => false, 'variation' => false, 'stock_checks' => array(), 'cart_session_hooks' => null, 'external_shipping' => false, 'calculations' => 0, 'calculation_error' => false);
 $filters = array(); $wp_filter = array();
 function wp_parse_url($url) { return parse_url($url); }
 function home_url($path) { return 'https://store.example/'; }
 function is_user_logged_in() { return false; }
-function get_post($id) { return (object) array('ID' => $id); }
-function get_option($key, $default = false) { global $order_options; if (isset($order_options) && array_key_exists($key, $order_options)) return $order_options[$key]; return $key === 'woocommerce_checkout_page_id' ? 1 : $default; }
+function get_post($id) { global $quote_test; return (object) array('ID' => $id, 'post_status' => $id === $quote_test['terms_page_id'] ? $quote_test['terms_page_status'] : 'publish', 'post_type' => 'page', 'post_modified_gmt' => '2026-12-01 12:00:00', 'post_content' => 'Terms text'); }
+function get_option($key, $default = false) { global $order_options, $quote_test; if (isset($order_options) && array_key_exists($key, $order_options)) return $order_options[$key]; if ($key === 'woocommerce_terms_page_id') return $quote_test['terms_page_id']; return $key === 'woocommerce_checkout_page_id' ? 1 : $default; }
+function absint($value) { return abs((int) $value); }
+function get_the_title($id) { return 'Store Terms'; }
+function get_permalink($id) { return 'https://store.example/terms/'; }
+function esc_url_raw($url) { return $url; }
 function wp_json_encode($value, $flags = 0) { return json_encode($value, $flags); }
 function has_block($name, $post) { global $quote_test; return $quote_test['block']; }
 function wc_terms_and_conditions_checkbox_enabled() { global $quote_test; return $quote_test['terms']; }
@@ -115,11 +119,18 @@ expect_checkout($result->headers['Cache-Control'] === 'no-store, private', 'quot
 expect_checkout($quote_test['cart_session_hooks'] === false, 'cart persistence hooks disabled');
 expect_checkout(array($wc->cart, $wc->customer, $wc->session, $wc->shipping()->packages) === $before, 'real cart customer session and shipping restored');
 expect_checkout(strpos(json_encode($result->data), '01700000000') === false, 'quote response excludes customer data');
-foreach (array('block', 'terms', 'registration', 'custom', 'extra_rate', 'out_of_stock') as $condition) {
+foreach (array('block', 'registration', 'custom', 'extra_rate', 'out_of_stock') as $condition) {
     $quote_test[$condition] = true;
     $result = ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote');
     expect_checkout($result->data['supported'] === false, $condition . ' fails closed'); $quote_test[$condition] = false;
 }
+$quote_test['terms'] = true;
+$terms_requirements = ReplyNextAI_Checkout::handle(new QuoteRequest(array('companyId' => 12, 'siteUrl' => 'https://store.example'), 'checkout-requirements'), $options, 'checkout-requirements')->data;
+expect_checkout($terms_requirements['supported'] === true && $terms_requirements['termsRequired'] === true && $terms_requirements['terms']['pageId'] === 7 && preg_match('/^[a-f0-9]{64}$/', $terms_requirements['terms']['version']), 'published mandatory terms page is advertised with a content version');
+expect_checkout(ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote')->data['supported'] === true, 'valid mandatory terms no longer force native checkout');
+$quote_test['terms_page_status'] = 'draft';
+expect_checkout(ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote')->data['reason'] === 'terms_unavailable', 'missing or unpublished terms page fails closed');
+$quote_test['terms_page_status'] = 'publish'; $quote_test['terms'] = false;
 $quote_test['fee'] = 10; expect_checkout(!ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote')->data['supported'], 'unsupported fees not silently omitted'); $quote_test['fee'] = 0;
 $quote_test['cod'] = false; expect_checkout(!ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote')->data['supported'], 'disabled COD cannot produce an accepted quote'); $quote_test['cod'] = true;
 $quote_test['external_shipping'] = true; $calculations = $quote_test['calculations'];

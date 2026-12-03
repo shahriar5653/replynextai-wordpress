@@ -73,6 +73,13 @@ final class ReplyNextAI_Checkout_Order {
                 $order->update_meta_data('_replynext_checkout_key', $key);
                 $order->update_meta_data('_replynext_checkout_hash', $hash);
                 $order->update_meta_data('_replynext_company_id', $payload['companyId']);
+                if (isset($payload['termsAcceptance']) && is_array($payload['termsAcceptance'])) {
+                    $accepted = $payload['termsAcceptance'];
+                    $order->update_meta_data('_replynext_terms_page_id', (int) $accepted['pageId']);
+                    $order->update_meta_data('_replynext_terms_version', $accepted['version']);
+                    $order->update_meta_data('_replynext_terms_accepted_at', gmdate('c', (int) floor($accepted['acceptedAt'] / 1000)));
+                    $order->update_meta_data('_replynext_terms_accepted_via', 'replynext_chat');
+                }
                 if (!self::order_matches($order, $quote) || $order->get_id() !== 0 || $order->get_customer_id() !== 0 || $order->get_payment_method() !== ($online ? '' : 'cod') || $order->get_status() !== 'pending' || $order->get_date_paid() || ($online && $order->get_billing_email() !== trim($data['billing_email']))) throw new RuntimeException('Order changed before persistence');
                 $id = $order->save();
                 if (!$id || !is_numeric($id)) throw new RuntimeException('Order persistence uncertain');

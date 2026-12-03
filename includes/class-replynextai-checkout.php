@@ -32,7 +32,7 @@ final class ReplyNextAI_Checkout {
             $payload['customer'] = self::normalize_customer_state($payload['customer']);
         }
         $fields_by_operation = array(
-            'checkout-create' => array('lines', 'customer', 'expectedQuote', 'idempotencyKey', 'confirmed'),
+            'checkout-create' => array('lines', 'customer', 'expectedQuote', 'idempotencyKey', 'confirmed', 'termsAcceptance'),
             'checkout-quote' => array('lines', 'customer', 'shippingRateId', 'paymentMethod'),
             'checkout-options' => array('lines', 'customer', 'shippingRateId'),
             'checkout-requirements' => array('country', 'paymentMethod'),
@@ -41,6 +41,7 @@ final class ReplyNextAI_Checkout {
         if (array_diff(array_keys($payload), $allowed)) return self::response(array('success' => false, 'error' => 'Invalid checkout request'), 400);
         try {
             if ('checkout-create' === $operation) {
+                if (!self::terms_acceptance_matches($payload)) return self::response(array('success' => false, 'code' => 'TERMS_ACCEPTANCE_REQUIRED', 'error' => 'Review and accept the current store terms before confirming.'), 409);
                 require_once __DIR__ . '/class-replynextai-checkout-order.php';
                 return ReplyNextAI_Checkout_Order::handle($payload, $options, static function ($continuation) use ($payload, $options) {
                     $quote_payload = $payload;
@@ -49,7 +50,12 @@ final class ReplyNextAI_Checkout {
                         $quote_payload['paymentMethod'] = $reviewed['paymentMethod'] ?? null;
                         if ('' !== ($reviewed['shippingRateId'] ?? '')) $quote_payload['shippingRateId'] = $reviewed['shippingRateId'];
                     }
-                    return self::runtime($quote_payload, 'checkout-quote', $continuation, $options);
+                    return self::runtime($quote_payload, 'checkout-quote', static function ($quote, $cart, $checkout, $gateway) use ($continuation, $payload) {
+                        // Recheck the current published terms after the live quote and
+                        // immediately before native validation/order creation.
+                        if (!self::terms_acceptance_matches($payload)) return self::response(array('success' => false, 'code' => 'TERMS_CHANGED', 'error' => 'Store terms changed. Review them again before confirming.'), 409);
+                        return $continuation($quote, $cart, $checkout, $gateway);
+                    }, $options);
                 });
             }
             return self::runtime($payload, $operation, null, $options);
@@ -58,20 +64,63 @@ final class ReplyNextAI_Checkout {
         }
     }
 
-    private static function runtime($payload, $operation, $continuation, $options) {
+    public static function admin_readiness($options) {
+        if (!current_user_can('manage_options')) return array();
+        try {
+            return self::runtime(array(), 'checkout-requirements', null, $options, true)->get_data();
+        } catch (Throwable $ignored) {
+            return array('reason' => 'runtime_unavailable');
+        }
+    }
+
+    private static function runtime($payload, $operation, $continuation, $options, $admin_probe = false) {
             if (array_key_exists('paymentMethod', $payload) && !in_array($payload['paymentMethod'], array('cod', 'unpaid'), true)) return self::unsupported();
             if (array_key_exists('shippingRateId', $payload) && (!self::valid_rate_id($payload['shippingRateId']) || ('checkout-quote' === $operation && !isset($payload['paymentMethod'])))) return self::unsupported();
             if (!class_exists('WC_Gateway_COD') && defined('WC_ABSPATH') && is_readable(WC_ABSPATH . 'includes/gateways/cod/class-wc-gateway-cod.php')) require_once WC_ABSPATH . 'includes/gateways/cod/class-wc-gateway-cod.php';
-            if (!function_exists('WC') || !class_exists('WC_Cart') || !class_exists('WC_Checkout') || !class_exists('WC_Session') || !class_exists('WC_Customer') || !class_exists('WC_Gateway_COD') || is_user_logged_in() || 2 !== (int) wc_get_price_decimals()) return self::unsupported();
+            if (!function_exists('WC') || !class_exists('WC_Cart') || !class_exists('WC_Checkout') || !class_exists('WC_Session') || !class_exists('WC_Customer') || !class_exists('WC_Gateway_COD') || (!$admin_probe && is_user_logged_in())) return self::unsupported('runtime_unavailable');
+            if (2 !== (int) wc_get_price_decimals()) return self::unsupported('currency_precision');
             // Block checkout extensions have a separate field system; do not
             // pretend the classic field API covers those requirements.
             $page = get_post((int) get_option('woocommerce_checkout_page_id'));
-            if (!$page || has_block('woocommerce/checkout', $page) || (function_exists('wc_terms_and_conditions_checkbox_enabled') && wc_terms_and_conditions_checkbox_enabled())) return self::unsupported();
+            if (!$page) return self::unsupported('checkout_page_missing');
+            if (has_block('woocommerce/checkout', $page)) return self::unsupported('checkout_block');
+            if (self::terms_required() && !self::terms_snapshot()) return self::unsupported('terms_unavailable');
             return self::isolated($payload, $operation, $continuation, $options);
     }
 
-    private static function unsupported() {
-        return self::response(array('success' => true, 'supported' => false, 'code' => 'NATIVE_CHECKOUT_REQUIRED'));
+    private static function terms_required() {
+        return function_exists('wc_terms_and_conditions_checkbox_enabled') && wc_terms_and_conditions_checkbox_enabled();
+    }
+
+    /** Current, published WooCommerce terms page and content revision. */
+    private static function terms_snapshot() {
+        if (!self::terms_required()) return null;
+        $page_id = absint(get_option('woocommerce_terms_page_id', 0));
+        $page = $page_id ? get_post($page_id) : null;
+        if (!$page || 'publish' !== ($page->post_status ?? '') || 'page' !== ($page->post_type ?? '')) return null;
+        $title = sanitize_text_field(get_the_title($page_id));
+        $url = get_permalink($page_id);
+        $site = wp_parse_url(home_url('/'));
+        $target = wp_parse_url($url);
+        if (!$title || strlen($title) > 160 || !is_array($site) || !is_array($target) || 'https' !== strtolower($target['scheme'] ?? '') || strtolower($target['host'] ?? '') !== strtolower($site['host'] ?? '') || (int) ($target['port'] ?? 443) !== (int) ($site['port'] ?? 443) || !empty($target['user']) || !empty($target['pass']) || !empty($target['fragment'])) return null;
+        $content = (string) ($page->post_content ?? '');
+        $version = hash('sha256', $page_id . "\n" . (string) ($page->post_modified_gmt ?? '') . "\n" . $title . "\n" . $content);
+        return array('pageId' => $page_id, 'title' => $title, 'url' => esc_url_raw($url), 'version' => $version);
+    }
+
+    private static function terms_acceptance_matches($payload) {
+        if (!self::terms_required()) return empty($payload['termsAcceptance']);
+        $terms = self::terms_snapshot();
+        $acceptance = $payload['termsAcceptance'] ?? null;
+        if (!$terms) return false;
+        if (!is_array($acceptance) || array_diff(array_keys($acceptance), array('pageId', 'version', 'acceptedAt')) || (int) ($acceptance['pageId'] ?? 0) !== $terms['pageId'] || !is_string($acceptance['version'] ?? null) || !hash_equals($terms['version'], $acceptance['version']) || !is_int($acceptance['acceptedAt'] ?? null)) return false;
+        $now = (int) floor(microtime(true) * 1000);
+        return $acceptance['acceptedAt'] <= $now + 30000 && $now - $acceptance['acceptedAt'] <= 300000;
+    }
+
+    private static function unsupported($reason = 'unsupported_configuration') {
+        $url = function_exists('wc_get_checkout_url') ? wc_get_checkout_url() : '';
+        return self::response(array('success' => true, 'supported' => false, 'code' => 'NATIVE_CHECKOUT_REQUIRED', 'reason' => $reason) + ($url ? array('nativeCheckoutUrl' => $url) : array()));
     }
 
     private static function valid_rate_id($id) {
@@ -146,9 +195,9 @@ final class ReplyNextAI_Checkout {
             }
             $wc->customer->set_calculated_shipping(true);
             $checkout = new WC_Checkout();
-            if ($checkout->is_registration_required()) return self::unsupported();
+            if ($checkout->is_registration_required()) return self::unsupported('guest_checkout_disabled');
             $fields = self::fields($checkout->get_checkout_fields());
-            if (false === $fields) return self::unsupported();
+            if (false === $fields) return self::unsupported('checkout_fields');
             $gateway = new WC_Gateway_COD();
             $cod = 'yes' === $gateway->enabled;
             $selected_payment = $payload['paymentMethod'] ?? null;
@@ -160,13 +209,16 @@ final class ReplyNextAI_Checkout {
             $configured = $links_enabled ? self::gateways(false) : array();
             $website_payment = (bool) self::payment_titles($configured);
             $unpaid = 'unpaid' === $selected_payment || (!$cod && null === $selected_payment && $website_payment);
-            if ((!$cod && !$website_payment) || ('unpaid' === $selected_payment && !$website_payment) || ('cod' === $selected_payment && !$cod)) return self::unsupported();
+            if ((!$cod && !$website_payment) || ('unpaid' === $selected_payment && !$website_payment) || ('cod' === $selected_payment && !$cod)) return self::unsupported('payment_unavailable');
             if ($unpaid) {
                 foreach ($fields as &$field) if ('billing_email' === $field['id']) $field['required'] = true;
                 unset($field);
                 if (!in_array('billing_email', array_column($fields, 'id'), true)) $fields[] = array('id' => 'billing_email', 'required' => true);
             }
-            if ('checkout-requirements' === $operation) return self::response(array('success' => true, 'supported' => true, 'fields' => $fields, 'codAvailable' => $cod, 'checkoutOptions' => true) + ($website_payment ? array('onlinePaymentAvailable' => true) : array()) + ($unpaid ? array('paymentMethod' => 'unpaid') : array()));
+            if ('checkout-requirements' === $operation) {
+                $terms = self::terms_snapshot();
+                return self::response(array('success' => true, 'supported' => true, 'fields' => $fields, 'codAvailable' => $cod, 'checkoutOptions' => true, 'termsRequired' => (bool) $terms) + ($terms ? array('terms' => $terms) : array()) + ($website_payment ? array('onlinePaymentAvailable' => true) : array()) + ($unpaid ? array('paymentMethod' => 'unpaid') : array()) + (function_exists('wc_get_checkout_url') ? array('nativeCheckoutUrl' => wc_get_checkout_url()) : array()));
+            }
             if (!$modern && $unpaid && !self::payment_titles($configured, true)) return self::unsupported();
             if (!isset($payload['lines'], $payload['customer']) || !is_array($payload['customer'])) return self::response(array('success' => false, 'error' => 'Invalid checkout information'), 400);
             foreach ($fields as $field) if ($field['required'] && (!isset($customer[$field['id']]) || !strlen(trim($customer[$field['id']])))) return self::response(array('success' => true, 'supported' => false, 'code' => 'CUSTOMER_INFORMATION_REQUIRED', 'fields' => $fields));

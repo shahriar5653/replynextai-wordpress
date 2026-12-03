@@ -63,9 +63,17 @@ function run_create($payload) { global $options; return ReplyNextAI_Checkout::ha
 if ('--signed-input' === $requested_mode) {
     $input = json_decode(stream_get_contents(STDIN), true); $request = new QuoteRequest(array());
     if (!empty($input['multiOptionsFixture'])) { $quote_test['extra_rate'] = true; $quote_test['cod_rate'] = 'flat_rate:2'; }
+    if (!empty($input['termsFixture'])) { $quote_test['terms'] = true; $quote_test['terms_page_id'] = 7; }
     $request->body = $input['body']; $request->timestamp = $input['timestamp']; $request->signature = $input['signature'];
     $result = ReplyNextAI_Checkout::handle($request, $options, $input['operation']);
-    echo json_encode(array('status' => $result->status, 'body' => $result->data, 'ordersCreated' => $orders_created)); exit;
+    $response = array('status' => $result->status, 'body' => $result->data, 'ordersCreated' => $orders_created);
+    if (!empty($input['termsFixture']) && $orders_created) $response['termsMetadata'] = array(
+        'pageId' => wc_get_order(101)->get_meta('_replynext_terms_page_id'),
+        'version' => wc_get_order(101)->get_meta('_replynext_terms_version'),
+        'acceptedAt' => wc_get_order(101)->get_meta('_replynext_terms_accepted_at'),
+        'via' => wc_get_order(101)->get_meta('_replynext_terms_accepted_via'),
+    );
+    echo json_encode($response); exit;
 }
 function reset_orders() { global $order_options, $order_objects, $orders_created, $order_events, $order_failure, $simulate_competitor; $order_options = array('woocommerce_manage_stock' => 'yes', 'woocommerce_hold_stock_minutes' => 60); $order_objects = array(); $orders_created = 0; $order_events = array(); $order_failure = ''; $simulate_competitor = false; }
 function order_assert($condition, $message) { if (!$condition) { fwrite(STDERR, 'FAIL: ' . $message . PHP_EOL); exit(1); } }
@@ -125,3 +133,20 @@ $quote_test['cod_rate'] = 'flat_rate:2';
 $placed = run_create($create);
 order_assert($placed->data['receipt']['status'] === 'on-hold' && $orders_created === 1 && wc_get_order(101)->get_items('shipping')[0]->get_instance_id() === 2, 'created COD order uses the exact reviewed shipping instance');
 echo "PASS: verified shipping choice at creation; removed methods fail closed\n";
+
+reset_orders();
+$quote_test['cod'] = true; $quote_test['online'] = false; $quote_test['extra_rate'] = false; $quote_test['cod_rate'] = ''; $quote_test['terms'] = true; $quote_test['terms_page_id'] = 7; $quote_test['terms_page_status'] = 'publish';
+$terms_requirements = ReplyNextAI_Checkout::handle(new QuoteRequest(array('companyId' => 12, 'siteUrl' => 'https://store.example'), 'checkout-requirements'), $options, 'checkout-requirements')->data;
+order_assert($terms_requirements['supported'] && $terms_requirements['termsRequired'] && $terms_requirements['terms']['pageId'] === 7, 'mandatory published terms are exposed to chat readiness');
+$terms_quote = ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote')->data['quote'];
+$terms_create = array_merge($quote_payload, array('expectedQuote' => $terms_quote, 'idempotencyKey' => str_repeat('c', 64), 'confirmed' => true));
+order_assert(run_create($terms_create)->status === 409 && $orders_created === 0, 'mandatory terms cannot be bypassed when no acceptance is sent');
+$terms_acceptance = array('pageId' => $terms_requirements['terms']['pageId'], 'version' => $terms_requirements['terms']['version'], 'acceptedAt' => (int) floor(microtime(true) * 1000));
+$wrong_terms = $terms_create; $wrong_terms['termsAcceptance'] = array_merge($terms_acceptance, array('version' => str_repeat('0', 64)));
+order_assert(run_create($wrong_terms)->status === 409 && $orders_created === 0, 'acceptance for a different terms revision cannot create an order');
+$terms_create['termsAcceptance'] = $terms_acceptance;
+$terms_order = run_create($terms_create);
+order_assert($terms_order->status === 200 && $orders_created === 1, 'current explicit terms consent allows normal WooCommerce creation');
+$terms_persisted = wc_get_order(101);
+order_assert($terms_persisted->get_meta('_replynext_terms_page_id') === 7 && $terms_persisted->get_meta('_replynext_terms_version') === $terms_acceptance['version'] && $terms_persisted->get_meta('_replynext_terms_accepted_via') === 'replynext_chat' && $terms_persisted->get_meta('_replynext_terms_accepted_at') !== '', 'order stores page, revision, timestamp and consent channel');
+echo "PASS: mandatory terms consent is current-version-bound and recorded on the WooCommerce order\n";

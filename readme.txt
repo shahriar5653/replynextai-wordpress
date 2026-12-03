@@ -4,7 +4,7 @@ Tags: live chat, ai chatbot, customer support, woocommerce, whatsapp
 Requires at least: 6.0
 Tested up to: 7.1.5
 Requires PHP: 7.4
-Stable tag: 1.4.12
+Stable tag: 1.4.14
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -140,10 +140,19 @@ flat rate, free shipping and classic local pickup can be offered for a single
 shipping package. A customer can select an available rate before reviewing the
 total. Site payments are completed on WooCommerce's own order-payment page.
 Checkout Blocks, unsupported mandatory fields, and unsupported shipping
-extensions use the store's native checkout. Enable the desired payment-link
-options under ReplyNext AI > WooCommerce.
+extensions use the store's native checkout. If WooCommerce requires terms, chat
+checkout links the published terms page, requires explicit customer consent,
+and records the accepted page revision and time on the WooCommerce order.
+Unsupported terms configuration uses the store's native checkout. Enable the
+desired payment-link options under ReplyNext AI > WooCommerce.
 
 == Changelog ==
+
+= 1.4.14 =
+* Support mandatory WooCommerce terms in chat checkout with explicit consent and order metadata; keep unsupported configurations on native checkout.
+
+= 1.4.13 =
+* Show WooCommerce chat checkout readiness and expose the store checkout URL to authenticated ReplyNext checkout requests.
 
 = 1.4.12 =
 * Includes WooCommerce product SKUs in catalog synchronization for exact SKU search in ReplyNext AI chat.
