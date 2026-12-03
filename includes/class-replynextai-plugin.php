@@ -1328,6 +1328,7 @@ final class ReplyNextAI_Plugin {
                 'externalProductId' => (string) $product->get_id(),
                 'title' => $product->get_name(),
                 'handle' => $product->get_slug(),
+                'sku' => sanitize_text_field($product->get_sku()),
                 'productUrl' => get_permalink($product->get_id()),
                 'imageUrl' => $image_id ? wp_get_attachment_image_url($image_id, 'full') : null,
                 'searchableText' => wp_strip_all_tags($product->get_short_description() ?: $product->get_description()),
