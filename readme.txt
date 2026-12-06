@@ -4,7 +4,7 @@ Tags: live chat, ai chatbot, customer support, woocommerce, whatsapp
 Requires at least: 6.0
 Tested up to: 7.1.5
 Requires PHP: 7.4
-Stable tag: 1.4.15
+Stable tag: 1.4.16
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -153,6 +153,9 @@ Unsupported terms configuration uses the store's native checkout. Enable the
 desired payment-link options under ReplyNext AI > WooCommerce.
 
 == Changelog ==
+
+= 1.4.16 =
+* Keep AI Chat and Contact Channels page lists in independently scrollable areas and prevent display settings from overlapping adjacent cards.
 
 = 1.4.15 =
 * Add clear connected/disconnected and AI enabled/disabled status to the AI Website Chat settings page.

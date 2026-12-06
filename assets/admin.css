@@ -117,26 +117,30 @@
 @keyframes rn-catalog-slide { to { transform: translateX(255%); } }
 @media (prefers-reduced-motion: reduce) { .rn-commerce-progress-track span { animation: none !important; } }
 
-.rn-display-page .rn-display-card { padding: clamp(18px,3vw,30px); border-radius: 22px; }
+.rn-ai-page .rn-display-card,.rn-contact-page .rn-display-card { box-sizing: border-box; min-width: 0; margin: 0; padding: clamp(18px,3vw,30px); border-radius: 22px; }
+.rn-ai-page #rn-ai-display-form { display: grid; gap: 16px; }
+.rn-ai-page #rn-ai-display-form .rn-ai-save { justify-self: end; margin: 0; }
+.rn-contact-page .rn-display-card { margin-top: 18px; }
+.rn-ai-page > section.rn-card:not(.rn-ai-connection-status) { margin-top: 18px; }
 .rn-display-toolbar { display: flex; align-items: end; justify-content: space-between; gap: 12px; margin: 18px 0 12px; color: #506584; }
-.rn-display-toolbar label { display: grid; gap: 6px; font-weight: 600; }
-.rn-display-list { max-height: 340px; border: 1px solid #e2e9f2; border-radius: 14px; }
+.rn-display-toolbar label { display: grid; flex: 1; min-width: 0; gap: 6px; font-weight: 600; }
+.rn-display-toolbar input[type="search"] { box-sizing: border-box; width: 100%; min-width: 0; border-radius: 9px; }
+.rn-display-list { box-sizing: border-box; min-height: 120px; max-height: min(320px, 42vh); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-gutter: stable; border: 1px solid #e2e9f2; border-radius: 14px; background: #fff; }
+.rn-display-list:focus-visible { outline: 2px solid #385bff; outline-offset: 2px; }
+.rn-display-list::-webkit-scrollbar { width: 9px; }
+.rn-display-list::-webkit-scrollbar-thumb { border: 2px solid #fff; border-radius: 99px; background: #c7d2e1; }
+.rn-display-list::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
 .rn-display-list [data-rn-display-row] { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 12px; align-items: center; padding: 10px 12px; border-bottom: 1px solid #edf1f7; }
+.rn-display-list [data-rn-display-row]:last-child { border-bottom: 0; }
 .rn-display-list [data-rn-display-row][hidden] { display: none; }
 .rn-display-list [data-rn-display-row]:hover { background: #f6f2ff; }
 .rn-display-list small { border-radius: 99px; padding: 3px 9px; background: #edf4ff; color: #31548c; }
 .rn-display-devices { display: flex; gap: 16px; flex-wrap: wrap; }
-.rn-display-page .rn-display-devices .rn-check { padding: 10px 14px; border: 1px solid #e2e9f2; border-radius: 12px; }
-.rn-display-page > form { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: 16px; align-items: start; }
-.rn-display-page > form > .rn-display-card { margin: 0; min-width: 0; }
-.rn-display-page > form > .rn-ai-save { grid-column: 1 / -1; }
-.rn-display-page .rn-ai-save .submit { margin: 0; padding-top: 0; }
-.rn-display-page .rn-display-list { max-height: 220px; overflow-y: auto; overscroll-behavior: contain; }
-.rn-display-toolbar label { flex: 1; min-width: 0; }
-.rn-display-toolbar input[type="search"] { width: 100%; border-radius: 9px; }
-.rn-display-page .rn-display-devices { flex-direction: column; gap: 8px; }
-.rn-display-page .rn-display-devices .rn-check { margin: 0; }
-@media (max-width: 782px) { .rn-display-page > form { grid-template-columns: minmax(0, 1fr); } }
+.rn-display-devices .rn-check { margin: 0; padding: 10px 14px; border: 1px solid #e2e9f2; border-radius: 12px; }
+@media (max-width: 600px) {
+  .rn-display-list { max-height: min(260px, 38vh); }
+  .rn-display-list [data-rn-display-row] { gap: 8px; padding: 10px; }
+}
 .rn-wrap .rn-workspace-sidebar {
   position: absolute;
   inset: 0 auto 0 0;
@@ -186,8 +190,6 @@
 .rn-ai-enabled-state { flex: 0 0 auto; padding: 7px 11px; border-radius: 99px; font-size: 12px; font-weight: 700; }
 .rn-ai-enabled-state.is-enabled { background: #e7f8ee; color: #167b42; }
 .rn-ai-enabled-state.is-disabled { background: #f2effc; color: #6949d7; }
-.rn-ai-page .rn-display-card { margin: 18px 0; }
-.rn-contact-page .rn-display-card { margin: 20px 0 0; }
 @media (max-width: 600px) { .rn-ai-connection-status { align-items: flex-start; flex-direction: column; } }
 .rn-wrap .button.button-primary {
   background: var(--rn-accent); border-color: var(--rn-accent); border-radius: 9px;

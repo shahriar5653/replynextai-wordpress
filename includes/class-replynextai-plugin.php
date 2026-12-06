@@ -804,7 +804,7 @@ final class ReplyNextAI_Plugin {
                     <label><?php esc_html_e('Find a page or post', 'replynext-ai-chat-assistant-for-woocommerce'); ?><input type="search" data-rn-display-filter /></label>
                     <span data-rn-display-count aria-live="polite"></span>
                 </div>
-                <div class="rn-page-list rn-display-list">
+                <div class="rn-page-list rn-display-list" tabindex="0" role="region" aria-label="<?php esc_attr_e('Published pages and posts', 'replynext-ai-chat-assistant-for-woocommerce'); ?>">
                     <?php if (!$targets) : ?><p><?php esc_html_e('No published pages or posts found.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p><?php endif; ?>
                     <?php foreach ($targets as $target) :
                         $id = (string) $target->ID;

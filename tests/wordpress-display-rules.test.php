@@ -79,4 +79,8 @@ $saved = $sanitize_method->invoke($plugin, $contact_form);
 check_display_rules('20,21' === $saved['contact_include_pages'] && '22' === $saved['contact_exclude_pages'] && '0' === $saved['contact_hide_mobile'], 'Contact Channels settings sanitize and save independently');
 check_display_rules('11,12' === $saved['ai_include_pages'] && '1' === $saved['ai_hide_mobile'], 'Contact Channels save preserves the AI display rules');
 
+$styles = file_get_contents(__DIR__ . '/../assets/admin.css');
+check_display_rules(false !== strpos($styles, '.rn-ai-page .rn-display-card,.rn-contact-page .rn-display-card'), 'both AI and Contact Channels receive the shared display-card layout');
+check_display_rules(false !== strpos($styles, 'max-height: min(320px, 42vh); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;'), 'page list has a viewport-bounded, independently scrollable region');
+
 echo "PASS: independent AI and Contact Channels display rules, legacy compatibility and save isolation\n";
