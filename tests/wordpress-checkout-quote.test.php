@@ -6,7 +6,8 @@ $filters = array(); $wp_filter = array();
 function wp_parse_url($url) { return parse_url($url); }
 function home_url($path) { return 'https://store.example/'; }
 function is_user_logged_in() { return false; }
-function get_post($id) { global $quote_test; return (object) array('ID' => $id, 'post_status' => $id === $quote_test['terms_page_id'] ? $quote_test['terms_page_status'] : 'publish', 'post_type' => 'page', 'post_modified_gmt' => '2026-12-01 12:00:00', 'post_content' => 'Terms text'); }
+function current_user_can($permission) { return 'manage_options' === $permission && empty($GLOBALS['quote_test']['deny_admin']); }
+function get_post($id) { global $quote_test; return (object) array('ID' => $id, 'post_status' => $id === $quote_test['terms_page_id'] ? $quote_test['terms_page_status'] : ($quote_test['checkout_page_status'] ?? 'publish'), 'post_type' => 'page', 'post_modified_gmt' => '2026-12-01 12:00:00', 'post_content' => 'Terms text'); }
 function get_option($key, $default = false) { global $order_options, $quote_test; if (isset($order_options) && array_key_exists($key, $order_options)) return $order_options[$key]; if ($key === 'woocommerce_terms_page_id') return $quote_test['terms_page_id']; return $key === 'woocommerce_checkout_page_id' ? 1 : $default; }
 function absint($value) { return abs((int) $value); }
 function get_the_title($id) { return 'Store Terms'; }
@@ -28,7 +29,7 @@ function post_password_required($id) { return false; }
 function wc_get_cart_item_data_hash($product) { return 'local-fixture-hash'; }
 function wc_get_held_stock_quantity($product) { return 0; }
 function wc_create_order() { throw new RuntimeException('Quote must never create an order'); }
-class WP_REST_Response { public $data; public $status; public $headers = array(); public function __construct($data, $status) { $this->data = $data; $this->status = $status; } public function header($key, $value) { $this->headers[$key] = $value; } }
+class WP_REST_Response { public $data; public $status; public $headers = array(); public function __construct($data, $status) { $this->data = $data; $this->status = $status; } public function header($key, $value) { $this->headers[$key] = $value; } public function get_data() { return $this->data; } }
 abstract class WC_Session { private $data = array(); public function get($key, $fallback = null) { return isset($this->data[$key]) ? $this->data[$key] : $fallback; } public function set($key, $value) { $this->data[$key] = $value; } }
 class WC_Customer { private $country = 'BD'; public function __construct($id, $session) {} public function set_billing_country($country) { $this->country = $country; } public function get_billing_country() { return $this->country; } public function __call($method, $arguments) { if (strpos($method, 'set_') !== 0) throw new RuntimeException('Unexpected customer call'); } public function save() { throw new RuntimeException('Quote cannot save customers'); } }
 class WC_Countries { public function get_allowed_countries() { return array('BD' => 'Bangladesh', 'DE' => 'Germany'); } public function get_shipping_countries() { global $quote_test; return $quote_test['not_shippable'] ? array() : $this->get_allowed_countries(); } public function get_states($country) { global $quote_test; return $quote_test['states'][$country] ?? array(); } }
@@ -111,6 +112,18 @@ if (isset($argv[1]) && '--signed-input' === $argv[1]) {
 if (isset($argv[1]) && '--bootstrap-only' === $argv[1]) return;
 function expect_checkout($condition, $message) { if (!$condition) { fwrite(STDERR, 'FAIL: ' . $message . PHP_EOL); exit(1); } }
 $before = array($wc->cart, $wc->customer, $wc->session, $wc->shipping()->packages);
+$calculations_before_readiness = $quote_test['calculations'];
+$readiness = ReplyNextAI_Checkout::admin_readiness($options);
+expect_checkout($readiness['supported'] === true && $readiness['codAvailable'] === true && $quote_test['calculations'] === $calculations_before_readiness, 'readiness only reads the store configuration, without running cart totals');
+$quote_test['block'] = true;
+expect_checkout(ReplyNextAI_Checkout::admin_readiness($options)['reason'] === 'checkout_block', 'Checkout Block has a specific actionable reason');
+$quote_test['block'] = false;
+$quote_test['checkout_page_status'] = 'draft';
+expect_checkout(ReplyNextAI_Checkout::admin_readiness($options)['reason'] === 'checkout_page_missing', 'an unpublished checkout page is not rated ready');
+$quote_test['checkout_page_status'] = 'publish';
+$quote_test['deny_admin'] = true;
+expect_checkout(ReplyNextAI_Checkout::admin_readiness($options) === array(), 'only WordPress administrators may run the local check');
+$quote_test['deny_admin'] = false;
 $requirements = ReplyNextAI_Checkout::handle(new QuoteRequest(array('companyId' => 12, 'siteUrl' => 'https://store.example'), 'checkout-requirements'), $options, 'checkout-requirements');
 expect_checkout($requirements->status === 200 && $requirements->data['supported'] && $requirements->data['codAvailable'], 'native fields and COD configuration discovered');
 $result = ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote');
@@ -134,7 +147,7 @@ $quote_test['terms_page_status'] = 'publish'; $quote_test['terms'] = false;
 $quote_test['fee'] = 10; expect_checkout(!ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote')->data['supported'], 'unsupported fees not silently omitted'); $quote_test['fee'] = 0;
 $quote_test['cod'] = false; expect_checkout(!ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote')->data['supported'], 'disabled COD cannot produce an accepted quote'); $quote_test['cod'] = true;
 $quote_test['external_shipping'] = true; $calculations = $quote_test['calculations'];
-expect_checkout(!ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote')->data['supported'] && $quote_test['calculations'] === $calculations, 'unsupported carrier callbacks cannot run'); $quote_test['external_shipping'] = false;
+expect_checkout(ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote')->data['reason'] === 'custom_shipping' && $quote_test['calculations'] === $calculations, 'unsupported carrier callbacks cannot run and return an actionable reason'); $quote_test['external_shipping'] = false;
 $quote_test['calculation_error'] = true; $error = ReplyNextAI_Checkout::handle(new QuoteRequest($quote_payload), $options, 'checkout-quote');
 expect_checkout($error->status === 503 && strpos(json_encode($error->data), 'Private native exception') === false, 'native errors do not leak internal details'); $quote_test['calculation_error'] = false;
 expect_checkout(array($wc->cart, $wc->customer, $wc->session, $wc->shipping()->packages) === $before, 'native exception restores real cart/session');

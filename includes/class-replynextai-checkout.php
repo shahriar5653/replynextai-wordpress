@@ -69,7 +69,7 @@ final class ReplyNextAI_Checkout {
         try {
             return self::runtime(array(), 'checkout-requirements', null, $options, true)->get_data();
         } catch (Throwable $ignored) {
-            return array('reason' => 'runtime_unavailable');
+            return array('success' => true, 'supported' => false, 'code' => 'NATIVE_CHECKOUT_REQUIRED', 'reason' => 'runtime_unavailable');
         }
     }
 
@@ -77,12 +77,13 @@ final class ReplyNextAI_Checkout {
             if (array_key_exists('paymentMethod', $payload) && !in_array($payload['paymentMethod'], array('cod', 'unpaid'), true)) return self::unsupported();
             if (array_key_exists('shippingRateId', $payload) && (!self::valid_rate_id($payload['shippingRateId']) || ('checkout-quote' === $operation && !isset($payload['paymentMethod'])))) return self::unsupported();
             if (!class_exists('WC_Gateway_COD') && defined('WC_ABSPATH') && is_readable(WC_ABSPATH . 'includes/gateways/cod/class-wc-gateway-cod.php')) require_once WC_ABSPATH . 'includes/gateways/cod/class-wc-gateway-cod.php';
-            if (!function_exists('WC') || !class_exists('WC_Cart') || !class_exists('WC_Checkout') || !class_exists('WC_Session') || !class_exists('WC_Customer') || !class_exists('WC_Gateway_COD') || (!$admin_probe && is_user_logged_in())) return self::unsupported('runtime_unavailable');
+            if (!function_exists('WC')) return self::unsupported('woocommerce_inactive');
+            if (!class_exists('WC_Cart') || !class_exists('WC_Checkout') || !class_exists('WC_Session') || !class_exists('WC_Customer') || !class_exists('WC_Gateway_COD') || (!$admin_probe && is_user_logged_in())) return self::unsupported('runtime_unavailable');
             if (2 !== (int) wc_get_price_decimals()) return self::unsupported('currency_precision');
             // Block checkout extensions have a separate field system; do not
             // pretend the classic field API covers those requirements.
             $page = get_post((int) get_option('woocommerce_checkout_page_id'));
-            if (!$page) return self::unsupported('checkout_page_missing');
+            if (!$page || 'publish' !== ($page->post_status ?? '') || 'page' !== ($page->post_type ?? '')) return self::unsupported('checkout_page_missing');
             if (has_block('woocommerce/checkout', $page)) return self::unsupported('checkout_block');
             if (self::terms_required() && !self::terms_snapshot()) return self::unsupported('terms_unavailable');
             return self::isolated($payload, $operation, $continuation, $options);
@@ -119,7 +120,7 @@ final class ReplyNextAI_Checkout {
     }
 
     private static function unsupported($reason = 'unsupported_configuration') {
-        $url = function_exists('wc_get_checkout_url') ? wc_get_checkout_url() : '';
+        $url = 'checkout_page_missing' !== $reason && function_exists('wc_get_checkout_url') ? wc_get_checkout_url() : '';
         return self::response(array('success' => true, 'supported' => false, 'code' => 'NATIVE_CHECKOUT_REQUIRED', 'reason' => $reason) + ($url ? array('nativeCheckoutUrl' => $url) : array()));
     }
 
@@ -222,9 +223,9 @@ final class ReplyNextAI_Checkout {
             if (!$modern && $unpaid && !self::payment_titles($configured, true)) return self::unsupported();
             if (!isset($payload['lines'], $payload['customer']) || !is_array($payload['customer'])) return self::response(array('success' => false, 'error' => 'Invalid checkout information'), 400);
             foreach ($fields as $field) if ($field['required'] && (!isset($customer[$field['id']]) || !strlen(trim($customer[$field['id']])))) return self::response(array('success' => true, 'supported' => false, 'code' => 'CUSTOMER_INFORMATION_REQUIRED', 'fields' => $fields));
-            if (!self::valid_address($customer, $country)) return self::response(array('success' => false, 'error' => 'Invalid checkout information'), 400);
+            if (!self::valid_address($customer, $country)) return self::response(array('success' => false, 'code' => 'INVALID_CHECKOUT_DESTINATION', 'error' => 'Invalid checkout information'), 400);
             $lines = self::products($payload['lines']);
-            if (false === $lines) return self::unsupported();
+            if (false === $lines) return self::unsupported('product_unavailable');
             add_filter('woocommerce_cart_session_initialize', $disable_session_hooks, PHP_INT_MAX);
             try { $cart = new WC_Cart(); } finally { remove_filter('woocommerce_cart_session_initialize', $disable_session_hooks, PHP_INT_MAX); }
             $wc->cart = $cart;
@@ -239,16 +240,16 @@ final class ReplyNextAI_Checkout {
             if ($shipping_required) {
                 if (!isset($wc->countries->get_shipping_countries()[$country])) return $show_options && null === $requested_rate ? self::choices_response(true, array(), null, array()) : self::unsupported();
                 $packages = $cart->get_shipping_packages();
-                if (count($packages) !== 1 || !class_exists('WC_Shipping_Zones')) return self::unsupported();
+                if (count($packages) !== 1 || !class_exists('WC_Shipping_Zones')) return self::unsupported('custom_shipping');
                 $package = reset($packages);
                 $methods = WC_Shipping_Zones::get_zone_matching_package($package)->get_shipping_methods(true);
                 if (!$methods && $show_options && null === $requested_rate) return self::choices_response(true, array(), null, array());
                 if (!$methods || count($methods) > 20 || (!$modern && count($methods) !== 1)) return self::unsupported();
                 $method_classes = $modern ? array('WC_Shipping_Flat_Rate', 'WC_Shipping_Free_Shipping', 'WC_Shipping_Local_Pickup') : array('WC_Shipping_Flat_Rate', 'WC_Shipping_Free_Shipping');
-                foreach ($methods as $method) if (!in_array(get_class($method), $method_classes, true)) return self::unsupported();
+                foreach ($methods as $method) if (!in_array(get_class($method), $method_classes, true)) return self::unsupported('custom_shipping');
             }
             $cart->calculate_totals();
-            if ((float) $cart->get_fee_total() !== 0.0 || (float) $cart->get_discount_total() !== 0.0 || count($cart->get_cart()) !== count($lines)) return self::unsupported();
+            if ((float) $cart->get_fee_total() !== 0.0 || (float) $cart->get_discount_total() !== 0.0 || count($cart->get_cart()) !== count($lines)) return self::unsupported('custom_totals');
             $rate_id = '';
             $rate_title = '';
             $shipping_rates = array();
@@ -262,7 +263,7 @@ final class ReplyNextAI_Checkout {
                 $method_ids = $modern ? array('flat_rate', 'free_shipping', 'local_pickup') : array('flat_rate', 'free_shipping');
                 foreach ($rates as $rate) {
                     $id = (string) $rate->get_id();
-                    if (!in_array($rate->get_method_id(), $method_ids, true) || !self::valid_rate_id($id) || isset($shipping_rates[$id])) return self::unsupported();
+                    if (!in_array($rate->get_method_id(), $method_ids, true) || !self::valid_rate_id($id) || isset($shipping_rates[$id])) return self::unsupported('custom_shipping');
                     // Read legacy quotes without changing their persisted shape.
                     $title = $modern ? sanitize_text_field($rate->get_label()) : '';
                     if ($modern && ('' === $title || strlen($title) > 120)) return self::unsupported();
@@ -278,7 +279,7 @@ final class ReplyNextAI_Checkout {
                 $cart->calculate_totals();
                 if (!$cart->has_calculated_shipping() || ($modern && array($rate_id) !== $session->get('chosen_shipping_methods'))) return self::unsupported();
             }
-            if ((float) $cart->get_fee_total() !== 0.0 || (float) $cart->get_discount_total() !== 0.0 || count($cart->get_cart()) !== count($lines)) return self::unsupported();
+            if ((float) $cart->get_fee_total() !== 0.0 || (float) $cart->get_discount_total() !== 0.0 || count($cart->get_cart()) !== count($lines)) return self::unsupported('custom_totals');
             if ($modern) {
                 $available = self::gateways(true);
                 $payments = array();

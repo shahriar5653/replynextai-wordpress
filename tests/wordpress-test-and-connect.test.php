@@ -51,15 +51,33 @@ function wp_nonce_field($action) { echo '<input type="hidden" name="_wpnonce" va
 function checked($a, $b) { if ($a === $b) echo ' checked="checked"'; }
 function submit_button($value) { echo '<input type="submit" value="' . esc_attr($value) . '" />'; }
 function add_settings_error() {}
-function delete_transient($key) {}
+function current_user_can($permission) { return 'manage_options' === $permission; }
+function get_transient($key) { return $GLOBALS['transients'][$key] ?? false; }
+function set_transient($key, $value, $ttl) { $GLOBALS['transients'][$key] = $value; }
+function delete_transient($key) { unset($GLOBALS['transients'][$key]); }
 function wp_generate_uuid4() { return uniqid('lock-', true); }
 function is_wp_error($value) { return $value instanceof RuntimeException; }
 function wp_json_encode($value) { return json_encode($value); }
 function home_url($path) { return 'https://store.example' . $path; }
 function wp_safe_remote_get($url, $args) { $GLOBALS['requests'][] = array($url, $args); return $GLOBALS['status']; }
-function wp_safe_remote_post($url, $args) { $GLOBALS['requests'][] = array($url, $args); return $GLOBALS['widget']; }
+function wp_safe_remote_post($url, $args) {
+    $GLOBALS['requests'][] = array($url, $args);
+    return str_ends_with($url, '/checkout-readiness') ? ($GLOBALS['checkout_report'] ?? array(404, array())) : $GLOBALS['widget'];
+}
 function wp_remote_retrieve_response_code($response) { return $response[0]; }
 function wp_remote_retrieve_body($response) { return wp_json_encode($response[1]); }
+class WP_REST_Response {
+    private $data;
+    public function __construct($data, $status) { $this->data = $data; }
+    public function get_data() { return $this->data; }
+    public function header($key, $value) {}
+}
+function wp_next_scheduled($hook) { return $GLOBALS['scheduled'][$hook] ?? false; }
+function wp_schedule_single_event($timestamp, $hook) {
+    $GLOBALS['schedule_calls'] = ($GLOBALS['schedule_calls'] ?? 0) + 1;
+    $GLOBALS['scheduled'][$hook] = $timestamp;
+    return true;
+}
 
 function verify_connection($condition, $message) {
     if (!$condition) { fwrite(STDERR, "FAIL: $message\n"); exit(1); }
@@ -124,6 +142,11 @@ verify_connection('success' === $connect->invoke($plugin, array('server_url' => 
 verify_connection('display_saved' === $display->invoke($plugin, array('ai_enabled' => '1', 'ai_sitewide' => '1', 'api_token' => $old_token)), 'display choices save separately');
 verify_connection($new_token === $stored[$key]['api_token'] && '1' === $stored[$key]['ai_enabled'] && '1' === $stored[$key]['ai_sitewide'], 'display form cannot replace verified credentials');
 
+$checkout_report = array(200, array('success' => true, 'readiness' => array(
+    'version' => 1, 'status' => 'needs_attention', 'title' => 'Needs attention',
+    'message' => 'WooCommerce is not active on this site.', 'nextStep' => 'Activate WooCommerce and recheck.',
+)));
+$requests = array();
 ob_start();
 $plugin->ai_page();
 $markup = ob_get_clean();
@@ -141,5 +164,20 @@ verify_connection(1 === $xpath->query($display_form . '/input[@name="action" and
     0 === $xpath->query($display_form . '//input[@type="password"]')->length,
     'rendered display form owns only its toggles and sends no token');
 verify_connection(false === strpos($markup, $new_token) && false === strpos($markup, $old_token), 'known tokens never appear in rendered settings');
+verify_connection(str_contains($markup, 'Chat checkout readiness') && str_contains($markup, 'Activate WooCommerce and recheck.'), 'connection page shows the shared readiness result');
+verify_connection(1 === $xpath->query('//form[input[@name="action" and @value="replynextai_recheck_checkout"]]/input[@name="_wpnonce"]')->length, 'recheck has its own nonce-protected form');
+verify_connection(1 === count($requests) && 'https://new.example/api/wordpress/checkout-readiness' === $requests[0][0], 'viewing checkout readiness only calls the diagnostic endpoint');
+$diagnostic = json_decode($requests[0][1]['body'], true);
+verify_connection('https://store.example/' === $diagnostic['siteUrl'] && 'woocommerce_inactive' === $diagnostic['requirements']['reason'] && false === strpos($requests[0][1]['body'], $new_token), 'diagnostic contains only local store capability, with credentials confined to the Authorization header');
+ob_start();
+$plugin->ai_page();
+ob_end_clean();
+verify_connection(1 === count($requests), 'reloading settings reuses the short-lived diagnostic for this connection');
+
+if (!class_exists('WooCommerce')) { class WooCommerce {} }
+$stored[$key] = ReplyNextAI_Plugin::defaults();
+verify_connection('success' === $connect->invoke($plugin, $input), 'first WooCommerce connection remains successful');
+verify_connection(1 === $schedule_calls && isset($scheduled['replynextai_deferred_product_sync']), 'first successful WooCommerce connection queues the existing background catalog job');
+verify_connection('success' === $connect->invoke($plugin, $input) && 1 === $schedule_calls, 'retesting an existing connection does not queue another catalog import');
 
 echo "PASS: Test & Connect validates unsaved input, preserves working credentials on failure, and saves display separately\n";

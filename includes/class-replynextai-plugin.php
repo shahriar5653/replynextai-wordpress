@@ -98,6 +98,7 @@ final class ReplyNextAI_Plugin {
         add_action('admin_menu', array($this, 'admin_menu'));
         add_action('admin_enqueue_scripts', array($this, 'admin_assets'));
         add_action('admin_post_replynextai_test_connection', array($this, 'handle_test_connection'));
+        add_action('admin_post_replynextai_recheck_checkout', array($this, 'handle_recheck_checkout'));
         add_action('admin_post_replynextai_save_ai_display', array($this, 'handle_save_ai_display'));
         add_action('admin_post_replynextai_refresh_widget_connection', array($this, 'handle_refresh_widget_connection'));
         add_action('admin_post_replynextai_sync_products', array($this, 'handle_sync_products'));
@@ -699,6 +700,9 @@ final class ReplyNextAI_Plugin {
                 <?php wp_nonce_field('replynextai_save_ai_display'); ?>
                 <div class="rn-ai-save"><?php submit_button(__('Save Display Settings', 'replynext-ai-chat-assistant-for-woocommerce')); ?></div>
             </form>
+            <?php if ($o['api_token'] && $o['connection_widget_id']) : ?>
+                <section class="rn-card"><?php $this->render_checkout_readiness('replynextai-ai'); ?></section>
+            <?php endif; ?>
             <details class="rn-ai-advanced">
                 <summary><?php esc_html_e('Advanced connection tools', 'replynext-ai-chat-assistant-for-woocommerce'); ?></summary>
                 <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>"><input type="hidden" name="action" value="replynextai_refresh_widget_connection" /><?php wp_nonce_field('replynextai_refresh_widget_connection'); ?><?php submit_button(__('Refresh Widget Connection', 'replynext-ai-chat-assistant-for-woocommerce'), 'secondary', 'submit', false); ?></form>
@@ -865,6 +869,12 @@ final class ReplyNextAI_Plugin {
             $candidate['connection_widget_id'] = $widget['widget_id'];
             if (!$this->save_verified_connection($candidate)) return 'company_save_error';
             delete_transient('replynextai_status_cache');
+            delete_transient($this->checkout_readiness_cache_key($candidate));
+            // Only queue the first catalog import, after the store has explicitly
+            // connected. Keep the normal resumable sync and manual fallback.
+            if (class_exists('WooCommerce') && empty($current['company_id']) && empty($current['connection_widget_id']) && !get_option(self::CATALOG_LAST_SUCCESS_OPTION, false)) {
+                try { $this->queue_catalog_sync(5, true); } catch (Throwable $ignored) { /* Connection success is independent of the scheduler. */ }
+            }
             return 'success';
         } finally {
             $this->release_lock(self::PROVISION_LOCK_OPTION, $lock);
@@ -893,7 +903,7 @@ final class ReplyNextAI_Plugin {
         $this->redirect_ai_notice($this->connect_ai(array('server_url' => $this->options()['server_url'])));
     }
 
-    private function wordpress_connection_request($config, $operation) {
+    private function wordpress_connection_request($config, $operation, $diagnostic = null) {
         $url = $config['server_url'] . '/api/wordpress/' . $operation;
         $args = array(
             'timeout' => 15,
@@ -901,10 +911,10 @@ final class ReplyNextAI_Plugin {
             'limit_response_size' => 65536,
             'headers' => array('Authorization' => 'Bearer ' . $config['api_token'], 'Accept' => 'application/json'),
         );
-        if ('widget' === $operation) {
-            $args['timeout'] = 8;
+        if (in_array($operation, array('widget', 'checkout-readiness'), true)) {
+            $args['timeout'] = 'widget' === $operation ? 8 : 5;
             $args['headers']['Content-Type'] = 'application/json';
-            $args['body'] = wp_json_encode(array('siteUrl' => home_url('/')));
+            $args['body'] = wp_json_encode('widget' === $operation ? array('siteUrl' => home_url('/')) : $diagnostic);
             $response = wp_safe_remote_post($url, $args);
         } else {
             $response = wp_safe_remote_get($url, $args);
@@ -922,6 +932,85 @@ final class ReplyNextAI_Plugin {
             return array('notice' => 'widget' === $operation ? 'widget_error' : 'unexpected_response');
         }
         return array('body' => $body);
+    }
+
+    private function checkout_readiness_cache_key($options) {
+        return 'replynextai_checkout_check_' . substr(hash('sha256', implode("\n", array(home_url('/'), $options['server_url'], $options['company_id'], $options['api_token'], get_option(self::CHAT_PAYMENT_LINKS_OPTION, '0'), get_option(self::CHAT_PAYMENT_LINKS_WITH_COD_OPTION, '0')))), 0, 32);
+    }
+
+    private function checkout_readiness_report($refresh = false) {
+        if (!current_user_can('manage_options')) return array();
+        $options = $this->checkout_options();
+        $key = $this->checkout_readiness_cache_key($options);
+        if (!$refresh && is_array($cached = get_transient($key))) return $cached;
+
+        require_once __DIR__ . '/class-replynextai-checkout.php';
+        $local = ReplyNextAI_Checkout::admin_readiness($options);
+        $result = array('local' => $local);
+        if (!empty($options['api_token']) && !empty($options['connection_widget_id'])) {
+            // This endpoint only combines the local diagnostic with the saved
+            // Portal settings; it never calls back into this PHP request.
+            $checked = $this->wordpress_connection_request($options, 'checkout-readiness', array(
+                'version' => 1, 'siteUrl' => home_url('/'), 'requirements' => $local,
+            ));
+            $report = $checked['body']['readiness'] ?? null;
+            if (is_array($report) && 1 === ($report['version'] ?? null) &&
+                in_array($report['status'] ?? '', array('ready_for_chat', 'website_checkout', 'needs_attention'), true) &&
+                is_string($report['title'] ?? null) && is_string($report['message'] ?? null) && is_string($report['nextStep'] ?? null)) {
+                $result['report'] = $report;
+            }
+        }
+        set_transient($key, $result, isset($result['report']) ? 120 : 30);
+        return $result;
+    }
+
+    public function handle_recheck_checkout() {
+        if (!current_user_can('manage_options')) wp_die(esc_html__('Unauthorized', 'replynext-ai-chat-assistant-for-woocommerce'));
+        check_admin_referer('replynextai_recheck_checkout');
+        $page = isset($_POST['return_page']) && is_string($_POST['return_page']) && 'replynextai-ai' === sanitize_key(wp_unslash($_POST['return_page'])) ? 'replynextai-ai' : 'replynextai-woocommerce';
+        $this->checkout_readiness_report(true);
+        wp_safe_redirect(admin_url('admin.php?page=' . $page));
+        exit;
+    }
+
+    private function render_checkout_readiness($page) {
+        $result = $this->checkout_readiness_report();
+        $report = $result['report'] ?? null;
+        $local = $result['local'] ?? array();
+        $reasons = array(
+            'woocommerce_inactive' => __('Activate WooCommerce to take orders from this site.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'checkout_page_missing' => __('Assign a published WooCommerce checkout page in WooCommerce → Settings → Advanced.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'checkout_block' => __('This store uses Checkout Block. Customers must finish on the store website.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'terms_unavailable' => __('The required Terms page could not be verified. Check the published Terms page in WooCommerce settings.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'guest_checkout_disabled' => __('This store requires an account. Customers must finish on the store website.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'checkout_fields' => __('Some checkout fields need the store website.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'payment_unavailable' => __('No supported payment method in chat. Check COD or Chat payment links.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'currency_precision' => __('This store’s price precision is not supported in chat.', 'replynext-ai-chat-assistant-for-woocommerce'),
+        );
+        ?>
+        <h2><?php esc_html_e('Chat checkout readiness', 'replynext-ai-chat-assistant-for-woocommerce'); ?></h2>
+        <?php if ($report) : ?>
+            <p><strong><?php echo esc_html($report['title']); ?></strong> · <?php echo esc_html($report['message']); ?></p>
+            <p><?php echo esc_html($report['nextStep']); ?></p>
+            <?php if ('ready_for_chat' === $report['status']) : ?>
+                <p class="description"><?php esc_html_e('Local store check and Portal permission passed. Recheck in ReplyNext to test the signed connection back to this site.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p>
+            <?php endif; ?>
+        <?php else : ?>
+            <p><?php echo esc_html(!empty($local['supported'])
+                ? __('Local WooCommerce requirements passed.', 'replynext-ai-chat-assistant-for-woocommerce')
+                : ($reasons[$local['reason'] ?? ''] ?? __('Local WooCommerce checkout could not be verified.', 'replynext-ai-chat-assistant-for-woocommerce'))); ?></p>
+            <p class="description"><?php esc_html_e('Portal permission has not been verified here. Use Test & Connect and check Order destination & checkout in ReplyNext.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p>
+        <?php endif; ?>
+        <?php if ('replynextai-ai' === $page && class_exists('WooCommerce')) : ?>
+            <p><a href="<?php echo esc_url(admin_url('admin.php?page=replynextai-woocommerce')); ?>"><?php esc_html_e('View catalog sync and payment settings', 'replynext-ai-chat-assistant-for-woocommerce'); ?></a></p>
+        <?php endif; ?>
+        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+            <input type="hidden" name="action" value="replynextai_recheck_checkout" />
+            <input type="hidden" name="return_page" value="<?php echo esc_attr($page); ?>" />
+            <?php wp_nonce_field('replynextai_recheck_checkout'); ?>
+            <?php submit_button(__('Recheck checkout', 'replynext-ai-chat-assistant-for-woocommerce'), 'secondary', 'submit', false); ?>
+        </form>
+        <?php
     }
 
     public function woocommerce_page() {
@@ -955,27 +1044,10 @@ final class ReplyNextAI_Plugin {
                     <p><?php esc_html_e('After a successful connection, product saves schedule a background catalog refresh.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p>
                     <p><?php esc_html_e('Requirements: WooCommerce active and a valid ReplyNext WordPress token.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p>
                 </div>
+                <section class="rn-card"><?php $this->render_checkout_readiness('replynextai-woocommerce'); ?></section>
                 <?php if ($available) : ?>
                     <div class="rn-card">
                         <h2><?php esc_html_e('Chat payment links', 'replynext-ai-chat-assistant-for-woocommerce'); ?></h2>
-                        <?php
-                        require_once __DIR__ . '/class-replynextai-checkout.php';
-                        $readiness = ReplyNextAI_Checkout::admin_readiness($this->checkout_options());
-                        $reasons = array(
-                            'checkout_page_missing' => __('Assign a WooCommerce checkout page.', 'replynext-ai-chat-assistant-for-woocommerce'),
-                            'checkout_block' => __('This store uses Checkout Block. Customers must finish on the store website.', 'replynext-ai-chat-assistant-for-woocommerce'),
-                            'terms_unavailable' => __('WooCommerce requires terms, but the assigned terms page is missing, unpublished, or not securely reachable. Fix the page or use website checkout.', 'replynext-ai-chat-assistant-for-woocommerce'),
-                            'guest_checkout_disabled' => __('This store requires account registration. Use website checkout.', 'replynext-ai-chat-assistant-for-woocommerce'),
-                            'checkout_fields' => __('The checkout has required fields that chat cannot safely collect. Use website checkout.', 'replynext-ai-chat-assistant-for-woocommerce'),
-                            'payment_unavailable' => __('No supported chat payment option. Check WooCommerce COD or enable payment links below with an enabled gateway.', 'replynext-ai-chat-assistant-for-woocommerce'),
-                            'currency_precision' => __('The store’s price precision is not supported in chat. Use website checkout.', 'replynext-ai-chat-assistant-for-woocommerce'),
-                        );
-                        ?>
-                        <p><strong><?php esc_html_e('Chat checkout readiness:', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong>
-                            <?php echo esc_html(!empty($readiness['supported'])
-                                ? __('Store requirements passed. Portal permission is separate; shipping and payment are verified for each order.', 'replynext-ai-chat-assistant-for-woocommerce')
-                                : ($reasons[$readiness['reason'] ?? ''] ?? __('Store readiness could not be verified. Use website checkout.', 'replynext-ai-chat-assistant-for-woocommerce'))); ?>
-                        </p>
                         <form method="post" action="<?php echo esc_url(admin_url('options.php')); ?>">
                             <?php settings_fields('replynextai_woocommerce_group'); ?>
                             <label class="rn-check"><input type="checkbox" name="<?php echo esc_attr(self::CHAT_PAYMENT_LINKS_OPTION); ?>" value="1" <?php checked($payment_links, '1'); ?> /> <?php esc_html_e('Allow order-specific payment links when cash on delivery is disabled', 'replynext-ai-chat-assistant-for-woocommerce'); ?></label>

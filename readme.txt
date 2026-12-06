@@ -57,6 +57,8 @@ Features:
 * Live product and variation price/availability checks
 * Private order-status lookup using order reference and matching billing phone
 * Optional chat checkout using the store's required customer fields and live quote
+* Checkout readiness in AI Website Chat and Catalog & Checkout, with clear
+  reasons and next steps for stores that need to use their website checkout
 * Delivery and payment choices calculated for the current cart and destination
 * Confirmed cash-on-delivery orders when enabled and supported by the store
 * Optional order-specific links for payment through WooCommerce, with separate consent to offer links alongside cash on delivery
@@ -66,7 +68,10 @@ Features:
 
 This plugin connects to the ReplyNext AI service at https://replynextai.com when
 AI Website Chat, connection status, or WooCommerce catalog synchronization is
-enabled. Product names, prices, descriptions, categories, URLs, and image URLs
+enabled. The checkout readiness check shares store capabilities (supported
+fields, payment modes, and the checkout policy) for the connected site, not
+customer or order details. It does not grant checkout permission or place a
+test order. Product names, prices, descriptions, categories, URLs, and image URLs
 may be transmitted for catalog synchronization. If the optional logged-in user
 identity setting is enabled, the logged-in WordPress user's name and email may
 be sent to ReplyNext AI with chat requests.

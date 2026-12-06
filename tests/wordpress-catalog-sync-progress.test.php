@@ -89,6 +89,7 @@ class CatalogTestProduct {
     public function get_image_id() { return 0; }
     public function get_name() { return 'Product ' . $this->id; }
     public function get_slug() { return 'product-' . $this->id; }
+    public function get_sku() { return 'FIXTURE-' . $this->id; }
     public function get_price() { return '1'; }
     public function get_short_description() { return 'Fixture product'; }
     public function get_attributes() { return array(); }
@@ -135,6 +136,7 @@ sync_assert(strpos(call_catalog_ajax($status)->body['background'], 'is delayed')
 $part = call_catalog_ajax($start)->body;
 sync_assert($part['phase'] === 'queued' && strpos($part['message'], '20 products so far') !== false && $reads === array('running'), 'manual AJAX runs first 20 despite unavailable cron');
 sync_assert($schedule_calls === 0 && count($requests) === 2, 'no cron needed and no early completion');
+sync_assert($requests[1][1]['products'][0]['sku'] === 'FIXTURE-1', 'catalog indexing retains the WooCommerce SKU');
 $sync_id = $requests[0][1]['sync_id'];
 $_POST = array('marker' => $part['marker']);
 $options[ReplyNextAI_Plugin::CATALOG_LOCK_OPTION] = array('token' => 'other', 'expires' => time() + 300);
