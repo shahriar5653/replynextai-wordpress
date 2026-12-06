@@ -4,7 +4,7 @@ Tags: live chat, ai chatbot, customer support, woocommerce, whatsapp
 Requires at least: 6.0
 Tested up to: 7.1.5
 Requires PHP: 7.4
-Stable tag: 1.4.14
+Stable tag: 1.4.15
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -134,8 +134,9 @@ Enable chat and sitewide visibility separately under Save Display Settings.
 
 = Can I control where the buttons appear? =
 
-Yes. Display Rules supports selected page IDs, excluded page IDs, and separate
-mobile/desktop visibility.
+Yes. AI Website Chat and Contact Channels each have independent page and
+mobile/desktop visibility settings on their own settings page. Existing shared
+display settings are carried forward for both modules when upgrading.
 
 = Which WooCommerce checkouts can run in chat? =
 
@@ -152,6 +153,11 @@ Unsupported terms configuration uses the store's native checkout. Enable the
 desired payment-link options under ReplyNext AI > WooCommerce.
 
 == Changelog ==
+
+= 1.4.15 =
+* Add clear connected/disconnected and AI enabled/disabled status to the AI Website Chat settings page.
+* Move page/device visibility settings into AI Website Chat and Contact Channels with independent targeting for each module.
+* Preserve existing shared display settings for both modules when upgrading and remove the standalone Display Rules menu entry.
 
 = 1.4.14 =
 * Support mandatory WooCommerce terms in chat checkout with explicit consent and order metadata; keep unsupported configurations on native checkout.

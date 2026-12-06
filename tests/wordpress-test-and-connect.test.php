@@ -42,15 +42,21 @@ function sanitize_hex_color($value) { return preg_match('/^#[a-fA-F0-9]{6}$/', $
 function absint($value) { return abs((int) $value); }
 function __($value) { return $value; }
 function esc_html($value) { return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8'); }
+function esc_html__($value) { return esc_html($value); }
 function esc_attr($value) { return esc_html($value); }
+function esc_textarea($value) { return esc_html($value); }
 function esc_url($value) { return esc_html($value); }
 function esc_html_e($value) { echo esc_html($value); }
 function esc_attr_e($value) { echo esc_attr($value); }
 function admin_url($path) { return 'https://store.example/wp-admin/' . $path; }
 function wp_nonce_field($action) { echo '<input type="hidden" name="_wpnonce" value="fixture-nonce" />'; }
 function checked($a, $b) { if ($a === $b) echo ' checked="checked"'; }
+function selected($a, $b) { if ((string) $a === (string) $b) echo ' selected="selected"'; }
+function get_posts($args) { return array(); }
 function submit_button($value) { echo '<input type="submit" value="' . esc_attr($value) . '" />'; }
 function add_settings_error() {}
+function settings_errors() {}
+function settings_fields($group) { echo '<input type="hidden" name="option_page" value="' . esc_attr($group) . '" />'; }
 function current_user_can($permission) { return 'manage_options' === $permission; }
 function get_transient($key) { return $GLOBALS['transients'][$key] ?? false; }
 function set_transient($key, $value, $ttl) { $GLOBALS['transients'][$key] = $value; }
@@ -163,6 +169,11 @@ verify_connection(1 === $xpath->query($display_form . '/input[@name="action" and
     3 === $xpath->query('//input[@type="checkbox" and @form="rn-ai-display-form"]')->length &&
     0 === $xpath->query($display_form . '//input[@type="password"]')->length,
     'rendered display form owns only its toggles and sends no token');
+verify_connection(false !== strpos($markup, 'name="replynextai_options[ai_show_on]"') &&
+    false !== strpos($markup, 'name="replynextai_options[ai_hide_mobile]"'),
+    'AI-only page and device visibility controls are on the AI settings page');
+verify_connection(false !== strpos($markup, 'rn-connection-indicator') && false !== strpos($markup, 'Connected') && false !== strpos($markup, 'AI chat enabled'),
+    'AI settings show the saved connection and AI enabled state clearly');
 verify_connection(false === strpos($markup, $new_token) && false === strpos($markup, $old_token), 'known tokens never appear in rendered settings');
 verify_connection(str_contains($markup, 'Chat checkout readiness') && str_contains($markup, 'Activate WooCommerce and recheck.'), 'connection page shows the shared readiness result');
 verify_connection(1 === $xpath->query('//form[input[@name="action" and @value="replynextai_recheck_checkout"]]/input[@name="_wpnonce"]')->length, 'recheck has its own nonce-protected form');
@@ -173,6 +184,19 @@ ob_start();
 $plugin->ai_page();
 ob_end_clean();
 verify_connection(1 === count($requests), 'reloading settings reuses the short-lived diagnostic for this connection');
+
+ob_start();
+$plugin->whatsapp_page();
+$contact_markup = ob_get_clean();
+$contact_page = new DOMDocument();
+$contact_page->loadHTML($contact_markup, LIBXML_NOERROR | LIBXML_NOWARNING);
+$contact_xpath = new DOMXPath($contact_page);
+verify_connection(1 === $contact_xpath->query('//select[@name="replynextai_options[contact_show_on]"]')->length &&
+    2 === $contact_xpath->query('//input[@name="replynextai_options[contact_hide_mobile]"]')->length,
+    'Contact Channels page exposes its own page and device visibility controls');
+verify_connection(0 === $contact_xpath->query('//select[@name="replynextai_options[ai_show_on]"]')->length &&
+    false !== strpos($contact_markup, 'name="replynextai_options[ai_show_on]"'),
+    'Contact Channels page keeps AI display settings separate and preserved');
 
 if (!class_exists('WooCommerce')) { class WooCommerce {} }
 $stored[$key] = ReplyNextAI_Plugin::defaults();

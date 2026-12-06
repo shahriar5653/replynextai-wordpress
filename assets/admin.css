@@ -178,6 +178,17 @@
 .rn-wrap .rn-admin-header h1 { font-size: clamp(24px, 3vw, 34px); line-height: 1.2; }
 .rn-wrap .rn-card { min-width: 0; border-color: #dae2ed; border-radius: 17px; }
 .rn-wrap a.rn-status-card:hover { border-color: #a78bfa; }
+.rn-ai-connection-status { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin: 0 0 18px; }
+.rn-ai-connection-status h2 { margin: 0 0 6px; }
+.rn-ai-connection-status p { margin: 0; }
+.rn-connection-indicator { display: inline-flex; align-items: center; gap: 5px; margin-bottom: 9px; }
+.rn-connection-indicator .dashicons { width: 15px; height: 15px; font-size: 15px; }
+.rn-ai-enabled-state { flex: 0 0 auto; padding: 7px 11px; border-radius: 99px; font-size: 12px; font-weight: 700; }
+.rn-ai-enabled-state.is-enabled { background: #e7f8ee; color: #167b42; }
+.rn-ai-enabled-state.is-disabled { background: #f2effc; color: #6949d7; }
+.rn-ai-page .rn-display-card { margin: 18px 0; }
+.rn-contact-page .rn-display-card { margin: 20px 0 0; }
+@media (max-width: 600px) { .rn-ai-connection-status { align-items: flex-start; flex-direction: column; } }
 .rn-wrap .button.button-primary {
   background: var(--rn-accent); border-color: var(--rn-accent); border-radius: 9px;
 }

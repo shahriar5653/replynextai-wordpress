@@ -88,6 +88,16 @@ final class ReplyNextAI_Plugin {
             'exclude_pages'       => '',
             'hide_mobile'         => '0',
             'hide_desktop'        => '0',
+            'ai_show_on'          => 'all',
+            'ai_include_pages'    => '',
+            'ai_exclude_pages'    => '',
+            'ai_hide_mobile'      => '0',
+            'ai_hide_desktop'     => '0',
+            'contact_show_on'     => 'all',
+            'contact_include_pages' => '',
+            'contact_exclude_pages' => '',
+            'contact_hide_mobile' => '0',
+            'contact_hide_desktop' => '0',
         );
     }
 
@@ -180,7 +190,21 @@ final class ReplyNextAI_Plugin {
     }
 
     private function options() {
-        return wp_parse_args(get_option(self::OPTION_KEY, array()), self::defaults());
+        $stored = get_option(self::OPTION_KEY, array());
+        $stored = is_array($stored) ? $stored : array();
+        $options = wp_parse_args($stored, self::defaults());
+
+        // Carry the former shared display rules forward for both launchers.
+        // Once a feature-specific rule is saved, it takes precedence.
+        foreach (array('ai', 'contact') as $feature) {
+            foreach (array('show_on', 'include_pages', 'exclude_pages', 'hide_mobile', 'hide_desktop') as $setting) {
+                $key = $feature . '_' . $setting;
+                if (!array_key_exists($key, $stored) && array_key_exists($setting, $stored)) {
+                    $options[$key] = $stored[$setting];
+                }
+            }
+        }
+        return $options;
     }
 
     private function checkout_options() {
@@ -463,6 +487,22 @@ final class ReplyNextAI_Plugin {
         foreach (array('ai_enabled', 'ai_sitewide', 'share_user_data', 'contact_show_label', 'whatsapp_enabled', 'whatsapp_show_label', 'messenger_enabled', 'messenger_show_label', 'call_enabled', 'call_show_label', 'hide_mobile', 'hide_desktop') as $checkbox) {
             $output[$checkbox] = empty($input[$checkbox]) ? '0' : '1';
         }
+        foreach (array('ai', 'contact') as $feature) {
+            $mode_key = $feature . '_show_on';
+            $output[$mode_key] = array_key_exists($mode_key, $input)
+                ? (in_array($input[$mode_key], array('all', 'include'), true) ? $input[$mode_key] : 'all')
+                : $current[$mode_key];
+            foreach (array('include_pages', 'exclude_pages') as $list) {
+                $key = $feature . '_' . $list;
+                $output[$key] = array_key_exists($key, $input) ? $this->sanitize_id_list($input[$key]) : $current[$key];
+            }
+            foreach (array('hide_mobile', 'hide_desktop') as $device) {
+                $key = $feature . '_' . $device;
+                $output[$key] = array_key_exists($key, $input)
+                    ? (empty($input[$key]) ? '0' : '1')
+                    : $current[$key];
+            }
+        }
         // Contact Channels currently has no master toggle in its rendered form.
         // Preserve the saved value unless a future rendered control explicitly submits it.
         $output['contact_enabled'] = array_key_exists('contact_enabled', $input) ? (empty($input['contact_enabled']) ? '0' : '1') : $current['contact_enabled'];
@@ -521,7 +561,6 @@ final class ReplyNextAI_Plugin {
         add_submenu_page('replynextai', __('AI Website Chat', 'replynext-ai-chat-assistant-for-woocommerce'), __('AI Website Chat', 'replynext-ai-chat-assistant-for-woocommerce'), 'manage_options', 'replynextai-ai', array($this, 'ai_page'));
         add_submenu_page('replynextai', __('Contact Channels', 'replynext-ai-chat-assistant-for-woocommerce'), __('Contact Channels', 'replynext-ai-chat-assistant-for-woocommerce'), 'manage_options', 'replynextai-whatsapp', array($this, 'whatsapp_page'));
         add_submenu_page('replynextai', __('Catalog & Checkout', 'replynext-ai-chat-assistant-for-woocommerce'), __('Catalog & Checkout', 'replynext-ai-chat-assistant-for-woocommerce'), 'manage_options', 'replynextai-woocommerce', array($this, 'woocommerce_page'));
-        add_submenu_page('replynextai', __('Display Rules', 'replynext-ai-chat-assistant-for-woocommerce'), __('Display Rules', 'replynext-ai-chat-assistant-for-woocommerce'), 'manage_options', 'replynextai-display', array($this, 'display_page'));
     }
 
     public function plugin_links($links) {
@@ -543,7 +582,6 @@ final class ReplyNextAI_Plugin {
             'replynextai-ai' => array('format-chat', __('AI Website Chat', 'replynext-ai-chat-assistant-for-woocommerce')),
             'replynextai-whatsapp' => array('phone', __('Contact Channels', 'replynext-ai-chat-assistant-for-woocommerce')),
             'replynextai-woocommerce' => array('cart', __('Catalog & Checkout', 'replynext-ai-chat-assistant-for-woocommerce')),
-            'replynextai-display' => array('visibility', __('Display Rules', 'replynext-ai-chat-assistant-for-woocommerce')),
         );
         ?>
         <aside class="rn-workspace-sidebar">
@@ -666,6 +704,7 @@ final class ReplyNextAI_Plugin {
 
     public function ai_page() {
         $o = $this->options();
+        $connected = !empty($o['api_token']) && (bool) $this->saved_widget_id($o);
         ?>
         <div class="wrap rn-wrap rn-ai-page">
             <?php $this->page_header(__('AI Chat & Connection', 'replynext-ai-chat-assistant-for-woocommerce'), __('Securely link your ReplyNext Client Portal with your WordPress store.', 'replynext-ai-chat-assistant-for-woocommerce'), 'ai'); ?>
@@ -676,6 +715,20 @@ final class ReplyNextAI_Plugin {
                 <?php $notice = sanitize_key(wp_unslash($_GET['rn_notice'])); ?>
                 <div class="notice <?php echo in_array($notice, array('success', 'display_saved'), true) ? 'notice-success' : 'notice-error'; ?> is-dismissible"><p><?php echo esc_html($this->ai_connection_notice($notice)); ?></p></div>
             <?php endif; ?>
+
+            <section class="rn-card rn-ai-connection-status" aria-live="polite">
+                <div>
+                    <span class="rn-status <?php echo $connected ? 'is-live' : 'is-off'; ?> rn-connection-indicator">
+                        <span class="dashicons <?php echo $connected ? 'dashicons-yes-alt' : 'dashicons-warning'; ?>" aria-hidden="true"></span>
+                        <?php echo $connected ? esc_html__('Connected', 'replynext-ai-chat-assistant-for-woocommerce') : esc_html__('Not connected', 'replynext-ai-chat-assistant-for-woocommerce'); ?>
+                    </span>
+                    <h2><?php esc_html_e('ReplyNext connection', 'replynext-ai-chat-assistant-for-woocommerce'); ?></h2>
+                    <p><?php echo $connected ? esc_html__('A verified ReplyNext widget connection is saved. Use Test & Connect to check it again.', 'replynext-ai-chat-assistant-for-woocommerce') : esc_html__('Connect this site with its WordPress token to load the AI chat widget.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p>
+                </div>
+                <span class="rn-ai-enabled-state <?php echo '1' === $o['ai_enabled'] ? 'is-enabled' : 'is-disabled'; ?>">
+                    <?php echo '1' === $o['ai_enabled'] ? esc_html__('AI chat enabled', 'replynext-ai-chat-assistant-for-woocommerce') : esc_html__('AI chat disabled', 'replynext-ai-chat-assistant-for-woocommerce'); ?>
+                </span>
+            </section>
 
                 <div class="rn-card rn-ai-settings">
                     <label class="rn-toggle-row rn-ai-toggle"><span><strong><?php esc_html_e('Enable AI Website Chat', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Turn on the assistant for this connected WordPress site.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span><input class="rn-ai-switch" type="checkbox" form="rn-ai-display-form" name="<?php echo esc_attr(self::OPTION_KEY); ?>[ai_enabled]" value="1" <?php checked($o['ai_enabled'], '1'); ?> /></label>
@@ -691,13 +744,14 @@ final class ReplyNextAI_Plugin {
                     <p id="rn-ai-token-help" class="description"><?php esc_html_e('Get a token in Client Portal → Integrations → WordPress. Test & Connect saves only a verified connection. Leave the token blank to retest the saved connection at the same URL.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p>
                     </form>
                     <div class="rn-ai-options">
-                        <label class="rn-check"><input type="checkbox" form="rn-ai-display-form" name="<?php echo esc_attr(self::OPTION_KEY); ?>[ai_sitewide]" value="1" <?php checked($o['ai_sitewide'], '1'); ?> /><span><strong><?php esc_html_e('Sitewide Display', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Show the chat widget on all storefront pages allowed by Display Rules.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span></label>
+                        <label class="rn-check"><input type="checkbox" form="rn-ai-display-form" name="<?php echo esc_attr(self::OPTION_KEY); ?>[ai_sitewide]" value="1" <?php checked($o['ai_sitewide'], '1'); ?> /><span><strong><?php esc_html_e('Sitewide Display', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Show the chat widget on storefront pages allowed by its AI Chat Display rules.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span></label>
                         <label class="rn-check"><input type="checkbox" form="rn-ai-display-form" name="<?php echo esc_attr(self::OPTION_KEY); ?>[share_user_data]" value="1" <?php checked($o['share_user_data'], '1'); ?> /><span><strong><?php esc_html_e('Share Logged-in User Identity', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Share the logged-in user’s name and email only when covered by your privacy notice.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span></label>
                     </div>
                 </div>
             <form id="rn-ai-display-form" method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
                 <input type="hidden" name="action" value="replynextai_save_ai_display" />
                 <?php wp_nonce_field('replynextai_save_ai_display'); ?>
+                <?php $this->render_display_rules('ai', $o); ?>
                 <div class="rn-ai-save"><?php submit_button(__('Save Display Settings', 'replynext-ai-chat-assistant-for-woocommerce')); ?></div>
             </form>
             <?php if ($o['api_token'] && $o['connection_widget_id']) : ?>
@@ -713,35 +767,39 @@ final class ReplyNextAI_Plugin {
 
     public function whatsapp_page() {
         $o = $this->options();
-        ?><div class="wrap rn-wrap rn-contact-page"><?php $this->page_header(__('WhatsApp & Contact Buttons', 'replynext-ai-chat-assistant-for-woocommerce'), __('Enable direct WhatsApp, Messenger and phone buttons for your store visitors.', 'replynext-ai-chat-assistant-for-woocommerce'), 'contact'); ?><?php $this->form_open(); $this->preserve_fields(array('contact_label', 'contact_show_label', 'contact_color', 'contact_text_color', 'contact_icon_id', 'whatsapp_enabled', 'whatsapp_number', 'whatsapp_message', 'whatsapp_label', 'whatsapp_icon_id', 'whatsapp_show_label', 'whatsapp_color', 'whatsapp_text_color', 'whatsapp_position', 'whatsapp_delay', 'messenger_enabled', 'messenger_url', 'messenger_label', 'messenger_show_label', 'messenger_color', 'messenger_text_color', 'messenger_icon_id', 'call_enabled', 'call_number', 'call_label', 'call_show_label', 'call_color', 'call_text_color', 'phone_icon_id')); ?>
+        ?><div class="wrap rn-wrap rn-contact-page"><?php $this->page_header(__('WhatsApp & Contact Buttons', 'replynext-ai-chat-assistant-for-woocommerce'), __('Enable direct WhatsApp, Messenger and phone buttons for your store visitors.', 'replynext-ai-chat-assistant-for-woocommerce'), 'contact'); ?><?php $this->form_open(); $this->preserve_fields(array('contact_label', 'contact_show_label', 'contact_color', 'contact_text_color', 'contact_icon_id', 'whatsapp_enabled', 'whatsapp_number', 'whatsapp_message', 'whatsapp_label', 'whatsapp_icon_id', 'whatsapp_show_label', 'whatsapp_color', 'whatsapp_text_color', 'whatsapp_position', 'whatsapp_delay', 'messenger_enabled', 'messenger_url', 'messenger_label', 'messenger_show_label', 'messenger_color', 'messenger_text_color', 'messenger_icon_id', 'call_enabled', 'call_number', 'call_label', 'call_show_label', 'call_color', 'call_text_color', 'phone_icon_id', 'contact_show_on', 'contact_include_pages', 'contact_exclude_pages', 'contact_hide_mobile', 'contact_hide_desktop')); ?>
         <div class="rn-contact-cards">
             <section class="rn-card rn-contact-card rn-contact-wa"><label class="rn-toggle-row"><span><strong><?php esc_html_e('WhatsApp Click-to-Chat', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Opens wa.me in the visitor’s WhatsApp app.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[whatsapp_enabled]" value="1" <?php checked($o['whatsapp_enabled'], '1'); ?> /></label><?php $this->field('whatsapp_number', __('WhatsApp number', 'replynext-ai-chat-assistant-for-woocommerce'), $o['whatsapp_number'], '8801XXXXXXXXX', 'tel'); ?><label class="rn-field"><span><?php esc_html_e('Prefilled message', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><textarea rows="3" name="<?php echo esc_attr(self::OPTION_KEY); ?>[whatsapp_message]"><?php echo esc_textarea($o['whatsapp_message']); ?></textarea></label><?php $this->field('whatsapp_label', __('Label', 'replynext-ai-chat-assistant-for-woocommerce'), $o['whatsapp_label'], __('Chat on WhatsApp', 'replynext-ai-chat-assistant-for-woocommerce')); ?><div class="rn-inline-fields"><label class="rn-field"><span><?php esc_html_e('Position', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><select name="<?php echo esc_attr(self::OPTION_KEY); ?>[whatsapp_position]"><option value="left" <?php selected($o['whatsapp_position'], 'left'); ?>><?php esc_html_e('Bottom left', 'replynext-ai-chat-assistant-for-woocommerce'); ?></option><option value="right" <?php selected($o['whatsapp_position'], 'right'); ?>><?php esc_html_e('Bottom right', 'replynext-ai-chat-assistant-for-woocommerce'); ?></option></select></label><label class="rn-field"><span><?php esc_html_e('Delay', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><input type="number" min="0" max="30" name="<?php echo esc_attr(self::OPTION_KEY); ?>[whatsapp_delay]" value="<?php echo esc_attr($o['whatsapp_delay']); ?>" /></label></div><details class="rn-contact-customize"><summary><?php esc_html_e('Label, icon & colors', 'replynext-ai-chat-assistant-for-woocommerce'); ?></summary><label class="rn-check"><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[whatsapp_show_label]" value="1" <?php checked($o['whatsapp_show_label'], '1'); ?> /> <?php esc_html_e('Show label', 'replynext-ai-chat-assistant-for-woocommerce'); ?></label><?php $this->contact_icon_picker(__('WhatsApp icon', 'replynext-ai-chat-assistant-for-woocommerce'), 'whatsapp_icon_id', 'rn-whatsapp-icon-id', $o['whatsapp_icon_id']); ?><div class="rn-inline-fields"><label class="rn-field"><span><?php esc_html_e('Background color', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><input type="color" name="<?php echo esc_attr(self::OPTION_KEY); ?>[whatsapp_color]" value="<?php echo esc_attr($o['whatsapp_color']); ?>" /></label><label class="rn-field"><span><?php esc_html_e('Icon/text color', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><input type="color" name="<?php echo esc_attr(self::OPTION_KEY); ?>[whatsapp_text_color]" value="<?php echo esc_attr($o['whatsapp_text_color']); ?>" /></label></div></details></section>
             <section class="rn-card rn-contact-card"><h2><?php esc_html_e('Messenger', 'replynext-ai-chat-assistant-for-woocommerce'); ?></h2><label class="rn-toggle-row"><span><strong><?php esc_html_e('Enable Messenger Channel', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Opens your Facebook or Messenger link.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[messenger_enabled]" value="1" <?php checked($o['messenger_enabled'], '1'); ?> /></label><?php $this->field('messenger_url', __('Messenger link', 'replynext-ai-chat-assistant-for-woocommerce'), $o['messenger_url'], 'https://m.me/your-page'); ?><details class="rn-contact-customize"><summary><?php esc_html_e('Label, icon & colors', 'replynext-ai-chat-assistant-for-woocommerce'); ?></summary><?php $this->field('messenger_label', __('Label', 'replynext-ai-chat-assistant-for-woocommerce'), $o['messenger_label'], __('Message on Messenger', 'replynext-ai-chat-assistant-for-woocommerce')); ?><label class="rn-check"><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[messenger_show_label]" value="1" <?php checked($o['messenger_show_label'], '1'); ?> /> <?php esc_html_e('Show label', 'replynext-ai-chat-assistant-for-woocommerce'); ?></label><?php $this->contact_icon_picker(__('Messenger icon', 'replynext-ai-chat-assistant-for-woocommerce'), 'messenger_icon_id', 'rn-messenger-icon-id', $o['messenger_icon_id']); ?><div class="rn-inline-fields"><label class="rn-field"><span><?php esc_html_e('Background color', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><input type="color" name="<?php echo esc_attr(self::OPTION_KEY); ?>[messenger_color]" value="<?php echo esc_attr($o['messenger_color']); ?>" /></label><label class="rn-field"><span><?php esc_html_e('Icon/text color', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><input type="color" name="<?php echo esc_attr(self::OPTION_KEY); ?>[messenger_text_color]" value="<?php echo esc_attr($o['messenger_text_color']); ?>" /></label></div></details></section>
             <section class="rn-card rn-contact-card"><h2><?php esc_html_e('Phone / Call', 'replynext-ai-chat-assistant-for-woocommerce'); ?></h2><label class="rn-toggle-row"><span><strong><?php esc_html_e('Enable Phone / Call Channel', 'replynext-ai-chat-assistant-for-woocommerce'); ?></strong><small><?php esc_html_e('Starts a phone call from the visitor’s device.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></span><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[call_enabled]" value="1" <?php checked($o['call_enabled'], '1'); ?> /></label><?php $this->field('call_number', __('Phone number', 'replynext-ai-chat-assistant-for-woocommerce'), $o['call_number'], '+8801XXXXXXXXX', 'tel'); ?><details class="rn-contact-customize"><summary><?php esc_html_e('Label, icon & colors', 'replynext-ai-chat-assistant-for-woocommerce'); ?></summary><?php $this->field('call_label', __('Label', 'replynext-ai-chat-assistant-for-woocommerce'), $o['call_label'], __('Call us', 'replynext-ai-chat-assistant-for-woocommerce')); ?><label class="rn-check"><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[call_show_label]" value="1" <?php checked($o['call_show_label'], '1'); ?> /> <?php esc_html_e('Show label', 'replynext-ai-chat-assistant-for-woocommerce'); ?></label><?php $this->contact_icon_picker(__('Phone icon', 'replynext-ai-chat-assistant-for-woocommerce'), 'phone_icon_id', 'rn-phone-icon-id', $o['phone_icon_id']); ?><div class="rn-inline-fields"><label class="rn-field"><span><?php esc_html_e('Background color', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><input type="color" name="<?php echo esc_attr(self::OPTION_KEY); ?>[call_color]" value="<?php echo esc_attr($o['call_color']); ?>" /></label><label class="rn-field"><span><?php esc_html_e('Icon/text color', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><input type="color" name="<?php echo esc_attr(self::OPTION_KEY); ?>[call_text_color]" value="<?php echo esc_attr($o['call_text_color']); ?>" /></label></div></details></section>
             <details class="rn-card rn-contact-card rn-contact-appearance"><summary><?php esc_html_e('Launcher', 'replynext-ai-chat-assistant-for-woocommerce'); ?></summary><?php $this->field('contact_label', __('Launcher label', 'replynext-ai-chat-assistant-for-woocommerce'), $o['contact_label'], __('Contact Us', 'replynext-ai-chat-assistant-for-woocommerce')); ?><label class="rn-check"><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[contact_show_label]" value="1" <?php checked($o['contact_show_label'], '1'); ?> /> <?php esc_html_e('Show label', 'replynext-ai-chat-assistant-for-woocommerce'); ?></label><?php $this->contact_icon_picker(__('Launcher icon', 'replynext-ai-chat-assistant-for-woocommerce'), 'contact_icon_id', 'rn-contact-icon-id', $o['contact_icon_id']); ?><div class="rn-inline-fields"><label class="rn-field"><span><?php esc_html_e('Background color', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><input type="color" name="<?php echo esc_attr(self::OPTION_KEY); ?>[contact_color]" value="<?php echo esc_attr($o['contact_color']); ?>" /></label><label class="rn-field"><span><?php esc_html_e('Icon/text color', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span><input type="color" name="<?php echo esc_attr(self::OPTION_KEY); ?>[contact_text_color]" value="<?php echo esc_attr($o['contact_text_color']); ?>" /></label></div></details>
-        </div><?php submit_button(__('Save Contact Channels Settings', 'replynext-ai-chat-assistant-for-woocommerce')); ?></form></div><?php
+        </div><?php $this->render_display_rules('contact', $o); submit_button(__('Save Contact Channels Settings', 'replynext-ai-chat-assistant-for-woocommerce')); ?></form></div><?php
     }
 
-    public function display_page() {
-        $o = $this->options();
+    private function render_display_rules($feature, $o) {
+        $feature = 'contact' === $feature ? 'contact' : 'ai';
+        $label = 'contact' === $feature ? __('Contact Channels', 'replynext-ai-chat-assistant-for-woocommerce') : __('AI Chat', 'replynext-ai-chat-assistant-for-woocommerce');
+        $mode_key = $feature . '_show_on';
+        $include_key = $feature . '_include_pages';
+        $exclude_key = $feature . '_exclude_pages';
+        $mobile_key = $feature . '_hide_mobile';
+        $desktop_key = $feature . '_hide_desktop';
         $targets = get_posts(array('post_type' => array('page', 'post'), 'post_status' => 'publish', 'numberposts' => -1, 'orderby' => 'title', 'order' => 'ASC'));
-        $include = explode(',', $o['include_pages']);
-        $exclude = explode(',', $o['exclude_pages']);
+        $include = array_filter(explode(',', $o[$include_key]));
+        $exclude = array_filter(explode(',', $o[$exclude_key]));
         $listed_ids = array_map(static function ($target) { return (string) $target->ID; }, $targets);
-        ?><div class="wrap rn-wrap rn-display-page">
-            <?php $this->page_header(__('Display Rules', 'replynext-ai-chat-assistant-for-woocommerce'), __('Choose where the AI chat and contact buttons appear on your storefront.', 'replynext-ai-chat-assistant-for-woocommerce')); ?>
-            <?php $this->form_open(); $this->preserve_fields(array('show_on', 'include_pages', 'exclude_pages', 'hide_mobile', 'hide_desktop')); ?>
+        ?>
             <section class="rn-card rn-display-card" data-rn-display-rules>
-                <h2><?php esc_html_e('Page Visibility', 'replynext-ai-chat-assistant-for-woocommerce'); ?></h2>
-                <p><?php esc_html_e('In All public pages mode, new pages are shown automatically. Uncheck a page to hide both launchers there.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p>
+                <h2><?php printf(esc_html__('%s display', 'replynext-ai-chat-assistant-for-woocommerce'), esc_html($label)); ?></h2>
+                <p><?php if ('contact' === $feature) : esc_html_e('Choose which public pages show the floating Contact Channels launcher. These rules do not affect AI chat.', 'replynext-ai-chat-assistant-for-woocommerce'); else : esc_html_e('Choose which public pages show the sitewide AI chat widget. Manually inserted shortcodes keep their explicit placement.', 'replynext-ai-chat-assistant-for-woocommerce'); endif; ?></p>
                 <label class="rn-field"><span><?php esc_html_e('Visibility mode', 'replynext-ai-chat-assistant-for-woocommerce'); ?></span>
-                    <select name="<?php echo esc_attr(self::OPTION_KEY); ?>[show_on]" data-rn-display-mode>
-                        <option value="all" <?php selected($o['show_on'], 'all'); ?>><?php esc_html_e('All public pages', 'replynext-ai-chat-assistant-for-woocommerce'); ?></option>
-                        <option value="include" <?php selected($o['show_on'], 'include'); ?>><?php esc_html_e('Only selected pages/posts', 'replynext-ai-chat-assistant-for-woocommerce'); ?></option>
+                    <select name="<?php echo esc_attr(self::OPTION_KEY); ?>[<?php echo esc_attr($mode_key); ?>]" data-rn-display-mode>
+                        <option value="all" <?php selected($o[$mode_key], 'all'); ?>><?php esc_html_e('All public pages', 'replynext-ai-chat-assistant-for-woocommerce'); ?></option>
+                        <option value="include" <?php selected($o[$mode_key], 'include'); ?>><?php esc_html_e('Only selected pages/posts', 'replynext-ai-chat-assistant-for-woocommerce'); ?></option>
                     </select>
                 </label>
-                <input type="hidden" data-rn-display-include name="<?php echo esc_attr(self::OPTION_KEY); ?>[include_pages]" value="<?php echo esc_attr($o['include_pages']); ?>" data-preserve="<?php echo esc_attr(implode(',', array_diff($include, $listed_ids))); ?>" />
-                <input type="hidden" data-rn-display-exclude name="<?php echo esc_attr(self::OPTION_KEY); ?>[exclude_pages]" value="<?php echo esc_attr($o['exclude_pages']); ?>" data-preserve="<?php echo esc_attr(implode(',', array_diff($exclude, $listed_ids))); ?>" />
+                <input type="hidden" data-rn-display-include name="<?php echo esc_attr(self::OPTION_KEY); ?>[<?php echo esc_attr($include_key); ?>]" value="<?php echo esc_attr($o[$include_key]); ?>" data-preserve="<?php echo esc_attr(implode(',', array_diff($include, $listed_ids))); ?>" />
+                <input type="hidden" data-rn-display-exclude name="<?php echo esc_attr(self::OPTION_KEY); ?>[<?php echo esc_attr($exclude_key); ?>]" value="<?php echo esc_attr($o[$exclude_key]); ?>" data-preserve="<?php echo esc_attr(implode(',', array_diff($exclude, $listed_ids))); ?>" />
                 <div class="rn-display-toolbar">
                     <label><?php esc_html_e('Find a page or post', 'replynext-ai-chat-assistant-for-woocommerce'); ?><input type="search" data-rn-display-filter /></label>
                     <span data-rn-display-count aria-live="polite"></span>
@@ -753,28 +811,27 @@ final class ReplyNextAI_Plugin {
                         $all = !in_array($id, $exclude, true);
                         $selected = $all && in_array($id, $include, true);
                     ?>
-                    <label data-rn-display-row><input type="checkbox" data-rn-display-page data-all="<?php echo $all ? '1' : '0'; ?>" data-selected="<?php echo $selected ? '1' : '0'; ?>" value="<?php echo esc_attr($id); ?>" <?php checked('all' === $o['show_on'] ? $all : $selected); ?> /><span><?php echo esc_html($target->post_title ?: __('(no title)', 'replynext-ai-chat-assistant-for-woocommerce')); ?></span><small><?php echo 'page' === $target->post_type ? esc_html__('Page', 'replynext-ai-chat-assistant-for-woocommerce') : esc_html__('Post', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></label>
+                        <label data-rn-display-row><input type="checkbox" data-rn-display-page data-all="<?php echo $all ? '1' : '0'; ?>" data-selected="<?php echo $selected ? '1' : '0'; ?>" value="<?php echo esc_attr($id); ?>" <?php checked('all' === $o[$mode_key] ? $all : $selected); ?> /><span><?php echo esc_html($target->post_title ?: __('(no title)', 'replynext-ai-chat-assistant-for-woocommerce')); ?></span><small><?php echo 'page' === $target->post_type ? esc_html__('Page', 'replynext-ai-chat-assistant-for-woocommerce') : esc_html__('Post', 'replynext-ai-chat-assistant-for-woocommerce'); ?></small></label>
                     <?php endforeach; ?>
                 </div>
                 <noscript><p><?php esc_html_e('Enable JavaScript to edit individual page checkboxes.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p></noscript>
             </section>
             <section class="rn-card rn-display-card">
-                <h2><?php esc_html_e('Device Visibility', 'replynext-ai-chat-assistant-for-woocommerce'); ?></h2>
-                <p><?php esc_html_e('These settings apply to both launchers. Leave both unchecked to show them on all devices.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p>
+                <h2><?php esc_html_e('Device visibility', 'replynext-ai-chat-assistant-for-woocommerce'); ?></h2>
+                <p><?php printf(esc_html__('These settings apply only to %s. Leave both unchecked to show it on all devices.', 'replynext-ai-chat-assistant-for-woocommerce'), esc_html(strtolower($label))); ?></p>
                 <div class="rn-display-devices">
-                    <label class="rn-check"><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[hide_mobile]" value="1" <?php checked($o['hide_mobile'], '1'); ?> /> <?php esc_html_e('Hide on mobile', 'replynext-ai-chat-assistant-for-woocommerce'); ?></label>
-                    <label class="rn-check"><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[hide_desktop]" value="1" <?php checked($o['hide_desktop'], '1'); ?> /> <?php esc_html_e('Hide on desktop', 'replynext-ai-chat-assistant-for-woocommerce'); ?></label>
+                    <label class="rn-check"><input type="hidden" name="<?php echo esc_attr(self::OPTION_KEY); ?>[<?php echo esc_attr($mobile_key); ?>]" value="0" /><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[<?php echo esc_attr($mobile_key); ?>]" value="1" <?php checked($o[$mobile_key], '1'); ?> /> <?php esc_html_e('Hide on mobile', 'replynext-ai-chat-assistant-for-woocommerce'); ?></label>
+                    <label class="rn-check"><input type="hidden" name="<?php echo esc_attr(self::OPTION_KEY); ?>[<?php echo esc_attr($desktop_key); ?>]" value="0" /><input type="checkbox" name="<?php echo esc_attr(self::OPTION_KEY); ?>[<?php echo esc_attr($desktop_key); ?>]" value="1" <?php checked($o[$desktop_key], '1'); ?> /> <?php esc_html_e('Hide on desktop', 'replynext-ai-chat-assistant-for-woocommerce'); ?></label>
                 </div>
             </section>
-            <div class="rn-ai-save"><?php submit_button(__('Save Display Rules', 'replynext-ai-chat-assistant-for-woocommerce')); ?></div>
-            </form>
-        </div><?php
+        <?php
     }
+
     public function redirect_legacy_connection_page() {
         global $pagenow;
         // Read-only navigation for saved bookmarks; never submit connection settings here.
-        if ('admin.php' !== $pagenow || !current_user_can('manage_options') || !isset($_GET['page']) ||
-            !is_string($_GET['page']) || 'replynextai-connection' !== sanitize_key(wp_unslash($_GET['page']))) return;
+        if ('admin.php' !== $pagenow || !current_user_can('manage_options') || !isset($_GET['page']) || !is_string($_GET['page'])) return;
+        if (!in_array(sanitize_key(wp_unslash($_GET['page'])), array('replynextai-connection', 'replynextai-display'), true)) return;
         wp_safe_redirect(admin_url('admin.php?page=replynextai-ai'));
         exit;
     }
@@ -799,10 +856,17 @@ final class ReplyNextAI_Plugin {
         $options = $this->options();
         $fields = array('ai_enabled', 'ai_sitewide', 'share_user_data');
         foreach ($fields as $field) $options[$field] = '1' === ($input[$field] ?? '') ? '1' : '0';
+        $options['ai_show_on'] = in_array($input['ai_show_on'] ?? '', array('all', 'include'), true) ? $input['ai_show_on'] : 'all';
+        foreach (array('ai_include_pages', 'ai_exclude_pages') as $field) {
+            $options[$field] = $this->sanitize_id_list($input[$field] ?? '');
+        }
+        foreach (array('ai_hide_mobile', 'ai_hide_desktop') as $field) {
+            $options[$field] = '1' === ($input[$field] ?? '') ? '1' : '0';
+        }
         try { update_option(self::OPTION_KEY, $options); }
         catch (Throwable $ignored) { return 'display_save_error'; }
         $saved = $this->options();
-        foreach ($fields as $field) {
+        foreach (array_merge($fields, array('ai_show_on', 'ai_include_pages', 'ai_exclude_pages', 'ai_hide_mobile', 'ai_hide_desktop')) as $field) {
             if ($saved[$field] !== $options[$field]) return 'display_save_error';
         }
         return 'display_saved';
@@ -1490,31 +1554,35 @@ final class ReplyNextAI_Plugin {
     }
 
     public function frontend_assets() {
-        if (is_admin() || !$this->display_allowed()) return;
+        if (is_admin()) return;
         $o = $this->options();
-        if ('1' === $o['contact_enabled'] && (('1' === $o['whatsapp_enabled'] && $o['whatsapp_number']) || ('1' === $o['messenger_enabled'] && $o['messenger_url']) || ('1' === $o['call_enabled'] && $o['call_number']))) {
+        $contact_visible = $this->display_allowed('contact');
+        $ai_visible = $this->display_allowed('ai');
+        if ($contact_visible && '1' === $o['contact_enabled'] && (('1' === $o['whatsapp_enabled'] && $o['whatsapp_number']) || ('1' === $o['messenger_enabled'] && $o['messenger_url']) || ('1' === $o['call_enabled'] && $o['call_number']))) {
             wp_enqueue_style('replynextai-frontend', REPLYNEXTAI_URL . 'assets/frontend.css', array(), REPLYNEXTAI_VERSION . '.viewport1');
             wp_enqueue_script('replynextai-frontend', REPLYNEXTAI_URL . 'assets/frontend.js', array(), REPLYNEXTAI_VERSION . '.viewport1', true);
         }
-        if ('1' === $o['ai_enabled'] && '1' === $o['ai_sitewide']) $this->enqueue_ai($o);
+        if ($ai_visible && '1' === $o['ai_enabled'] && '1' === $o['ai_sitewide']) $this->enqueue_ai($o);
     }
 
-    private function display_allowed() {
+    private function display_allowed($feature = 'ai') {
         if (is_admin() || is_feed() || is_robots() || is_trackback()) return false;
         $o = $this->options();
+        $feature = 'contact' === $feature ? 'contact' : 'ai';
         $id = get_queried_object_id();
-        $include = array_filter(array_map('absint', explode(',', $o['include_pages'])));
-        $exclude = array_filter(array_map('absint', explode(',', $o['exclude_pages'])));
+        $mode = $o[$feature . '_show_on'];
+        $include = array_filter(array_map('absint', explode(',', $o[$feature . '_include_pages'])));
+        $exclude = array_filter(array_map('absint', explode(',', $o[$feature . '_exclude_pages'])));
         if ($id && in_array($id, $exclude, true)) return false;
-        if ('include' === $o['show_on'] && (!$id || !in_array($id, $include, true))) return false;
-        if ('1' === $o['hide_mobile'] && wp_is_mobile()) return false;
-        if ('1' === $o['hide_desktop'] && !wp_is_mobile()) return false;
+        if ('include' === $mode && (!$id || !in_array($id, $include, true))) return false;
+        if ('1' === $o[$feature . '_hide_mobile'] && wp_is_mobile()) return false;
+        if ('1' === $o[$feature . '_hide_desktop'] && !wp_is_mobile()) return false;
         return true;
     }
 
     public function render_sitewide_whatsapp() {
         $o = $this->options();
-        if ($this->display_allowed() && '1' === $o['contact_enabled']) echo $this->whatsapp_markup($o); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        if ($this->display_allowed('contact') && '1' === $o['contact_enabled']) echo $this->whatsapp_markup($o); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
     }
 
     public function whatsapp_shortcode($attributes) {
