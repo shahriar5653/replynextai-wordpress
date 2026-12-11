@@ -29,7 +29,8 @@ function post_password_required($id) { return false; }
 function wc_get_cart_item_data_hash($product) { return 'local-fixture-hash'; }
 function wc_get_held_stock_quantity($product) { return 0; }
 function wc_create_order() { throw new RuntimeException('Quote must never create an order'); }
-class WP_REST_Response { public $data; public $status; public $headers = array(); public function __construct($data, $status) { $this->data = $data; $this->status = $status; } public function header($key, $value) { $this->headers[$key] = $value; } public function get_data() { return $this->data; } }
+class WP_REST_Response { public $data; public $status; public $headers = array(); public function __construct($data, $status) { $this->data = $data; $this->status = $status; } public function header($key, $value) { $this->headers[$key] = $value; } public function set_data($data) { $this->data = $data; } public function get_data() { return $this->data; } }
+function has_shortcode($content, $tag) { return strpos($content, '[' . $tag . ']') !== false; }
 abstract class WC_Session { private $data = array(); public function get($key, $fallback = null) { return isset($this->data[$key]) ? $this->data[$key] : $fallback; } public function set($key, $value) { $this->data[$key] = $value; } }
 class WC_Customer { private $country = 'BD'; public function __construct($id, $session) {} public function set_billing_country($country) { $this->country = $country; } public function get_billing_country() { return $this->country; } public function __call($method, $arguments) { if (strpos($method, 'set_') !== 0) throw new RuntimeException('Unexpected customer call'); } public function save() { throw new RuntimeException('Quote cannot save customers'); } }
 class WC_Countries { public function get_allowed_countries() { return array('BD' => 'Bangladesh', 'DE' => 'Germany'); } public function get_shipping_countries() { global $quote_test; return $quote_test['not_shippable'] ? array() : $this->get_allowed_countries(); } public function get_states($country) { global $quote_test; return $quote_test['states'][$country] ?? array(); } }
@@ -211,4 +212,12 @@ $ambiguous = $quote_payload;
 $ambiguous['customer']['billing_state'] = 'dhaka';
 expect_checkout(ReplyNextAI_Checkout::handle(new QuoteRequest($ambiguous, 'checkout-options'), $links, 'checkout-options')->status === 400, 'ambiguous district label is not guessed');
 unset($quote_test['states']);
+require_once __DIR__ . '/../includes/class-replynextai-block-fields.php';
+$block_terms = array('pageId' => 7, 'version' => hash('sha256', "7\n2026-12-01 12:00:00\nStore Terms\nTerms text"), 'acceptedAt' => (int) floor(microtime(true) * 1000));
+expect_checkout(!ReplyNextAI_Checkout::block_terms_acceptance_matches(array('termsAcceptance' => $block_terms)), 'Block Terms cannot be accepted while Phase 4 is disabled');
+define('REPLYNEXTAI_BLOCK_DYNAMIC_FIELDS', true);
+expect_checkout(!ReplyNextAI_Checkout::block_terms_acceptance_matches(array()), 'Block Terms require explicit acceptance');
+expect_checkout(ReplyNextAI_Checkout::block_terms_acceptance_matches(array('termsAcceptance' => $block_terms)), 'explicitly accepted current Block Terms');
+$block_terms['version'] = str_repeat('a', 64);
+expect_checkout(!ReplyNextAI_Checkout::block_terms_acceptance_matches(array('termsAcceptance' => $block_terms)), 'changed Block Terms rejected');
 echo "PASS: live destination fields, shipping selection, gateway restrictions and consent\n";

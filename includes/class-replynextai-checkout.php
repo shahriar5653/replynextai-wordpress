@@ -21,7 +21,7 @@ final class ReplyNextAI_Checkout {
         $signature = (string) $request->get_header('x-replynext-signature');
         $parts = wp_parse_url(home_url('/'));
         $origin = is_array($parts) && isset($parts['scheme'], $parts['host']) && 'https' === $parts['scheme'] ? 'https://' . strtolower($parts['host']) . (isset($parts['port']) && 443 !== (int) $parts['port'] ? ':' . (int) $parts['port'] : '') : '';
-        if (!in_array($operation, array('checkout-requirements', 'checkout-options', 'checkout-quote', 'checkout-create'), true) || !$origin || empty($options['api_token']) || strlen($raw) > 16384 || !is_array($payload) || !isset($payload['companyId'], $payload['siteUrl']) || !is_int($payload['companyId']) || $payload['companyId'] !== (int) $options['company_id'] || $payload['companyId'] < 1 || $payload['siteUrl'] !== $origin || !preg_match('/^[0-9]{13}$/D', $timestamp) || abs(microtime(true) * 1000 - (float) $timestamp) >= 60000 || !preg_match('/^[a-f0-9]{64}$/D', $signature)) {
+        if (!in_array($operation, array('checkout-requirements', 'checkout-options', 'checkout-quote', 'checkout-create', 'checkout-handoff', 'checkout-reconcile'), true) || !$origin || empty($options['api_token']) || strlen($raw) > 16384 || !is_array($payload) || !isset($payload['companyId'], $payload['siteUrl']) || !is_int($payload['companyId']) || $payload['companyId'] !== (int) $options['company_id'] || $payload['companyId'] < 1 || $payload['siteUrl'] !== $origin || !preg_match('/^[0-9]{13}$/D', $timestamp) || abs(microtime(true) * 1000 - (float) $timestamp) >= 60000 || !preg_match('/^[a-f0-9]{64}$/D', $signature)) {
             return self::response(array('success' => false, 'error' => 'Unauthorized checkout request'), 401);
         }
         $expected = hash_hmac('sha256', $timestamp . '.' . $operation . '.' . hash('sha256', $raw), hash('sha256', $options['api_token']));
@@ -32,15 +32,33 @@ final class ReplyNextAI_Checkout {
             $payload['customer'] = self::normalize_customer_state($payload['customer']);
         }
         $fields_by_operation = array(
+            'checkout-handoff' => array('schemaVersion', 'line'),
             'checkout-create' => array('lines', 'customer', 'expectedQuote', 'idempotencyKey', 'confirmed', 'termsAcceptance'),
+            'checkout-reconcile' => array('lines', 'customer', 'expectedQuote', 'idempotencyKey', 'confirmed', 'termsAcceptance'),
             'checkout-quote' => array('lines', 'customer', 'shippingRateId', 'paymentMethod'),
             'checkout-options' => array('lines', 'customer', 'shippingRateId'),
-            'checkout-requirements' => array('country', 'paymentMethod'),
+            'checkout-requirements' => array('country', 'shippingCountry', 'paymentMethod'),
         );
         $allowed = array_merge(array('companyId', 'siteUrl'), $fields_by_operation[$operation]);
         if (array_diff(array_keys($payload), $allowed)) return self::response(array('success' => false, 'error' => 'Invalid checkout request'), 400);
         try {
+            if ('checkout-handoff' === $operation) {
+                require_once __DIR__ . '/class-replynextai-cart-handoff.php';
+                $result = ReplyNextAI_Cart_Handoff::mint($payload, $options);
+                return self::response($result ? array('success' => true) + $result : array('success' => false), $result ? 200 : 409);
+            }
+            if ('checkout-reconcile' === $operation) {
+                require_once __DIR__ . '/class-replynextai-block-checkout.php';
+                $receipt = ReplyNextAI_Block_Checkout::order($payload, $options, array(), true);
+                return self::response($receipt ? array('success' => true, 'receipt' => $receipt) : array('success' => false, 'code' => 'ORDER_OUTCOME_UNKNOWN'), $receipt ? 200 : 503);
+            }
+            if ('2' === (string) $request->get_header('x-replynext-checkout-schema') && self::block_page() && self::block_enabled()) {
+                $result = self::block($payload, $operation, $options);
+                if ('checkout-requirements' === $operation) $result->set_data(self::with_schema($result->get_data()));
+                return $result;
+            }
             if ('checkout-create' === $operation) {
+                if (isset($payload['expectedQuote']['checkoutAdapter'])) return self::unsupported('checkout_block');
                 if (!self::terms_acceptance_matches($payload)) return self::response(array('success' => false, 'code' => 'TERMS_ACCEPTANCE_REQUIRED', 'error' => 'Review and accept the current store terms before confirming.'), 409);
                 require_once __DIR__ . '/class-replynextai-checkout-order.php';
                 return ReplyNextAI_Checkout_Order::handle($payload, $options, static function ($continuation) use ($payload, $options) {
@@ -58,16 +76,90 @@ final class ReplyNextAI_Checkout {
                     }, $options);
                 });
             }
-            return self::runtime($payload, $operation, null, $options);
+            $result = self::runtime($payload, $operation, null, $options);
+            if ('checkout-requirements' !== $operation) return $result;
+            $result->set_data(self::with_schema($result->get_data()));
+            return $result;
         } catch (Throwable $ignored) {
             return self::response(array('success' => false, 'error' => 'Checkout operation unavailable'), 503);
         }
     }
 
+    private static function block_page() {
+        $page = function_exists('WC') ? get_post((int) get_option('woocommerce_checkout_page_id')) : null;
+        return $page && 'page' === $page->post_type && 'publish' === $page->post_status && has_block('woocommerce/checkout', $page) ? $page : null;
+    }
+
+    private static function block_enabled() {
+        require_once __DIR__ . '/class-replynextai-block-checkout.php';
+        return ReplyNextAI_Block_Checkout::enabled();
+    }
+
+    private static function known_blocks($blocks) {
+        foreach ($blocks as $block) {
+            $name = $block['blockName'] ?? null;
+            if ($name && 'woocommerce/checkout' !== $name && !preg_match('~^woocommerce/checkout-[a-z-]+-block$~D', $name)) {
+                $recognized = false;
+                if (ReplyNextAI_Block_Fields::enabled()) {
+                    foreach ((array) apply_filters('replynextai_block_compatibility_adapters', array()) as $adapter) {
+                        if ($adapter instanceof ReplyNextAI_Block_Extension_Compatibility && $adapter->supports_checkout_block($name)) $recognized = true;
+                    }
+                }
+                if (!$recognized) return false;
+            }
+            if (!self::known_blocks($block['innerBlocks'] ?? array())) return false;
+        }
+        return true;
+    }
+
+    private static function block($payload, $operation, $options) {
+        $needs_terms = self::terms_required() || (int) get_option('woocommerce_terms_page_id') > 0;
+        $terms = $needs_terms && ReplyNextAI_Block_Fields::enabled() ? self::terms_snapshot(true) : null;
+        if ((!in_array($operation, array('checkout-requirements', 'checkout-options', 'checkout-quote', 'checkout-create'), true))
+            || ($needs_terms && !$terms)
+            || !self::known_blocks(parse_blocks(self::block_page()->post_content))
+            || (isset($payload['paymentMethod']) && 'cod' !== $payload['paymentMethod'])) return self::unsupported('checkout_block');
+        try {
+            $country = $payload['country'] ?? ($payload['customer']['billing_country'] ?? wc_get_base_location()['country']);
+            $shipping = $payload['shippingCountry'] ?? ($payload['customer']['shipping_country'] ?? null);
+            if (!is_string($country) || !preg_match('/^[A-Z]{2}$/D', $country)
+                || ($shipping !== null && (!is_string($shipping) || !preg_match('/^[A-Z]{2}$/D', $shipping)))) return self::unsupported('checkout_fields');
+            $fields = ReplyNextAI_Block_Checkout::requirements($country, self::FIELDS, $shipping);
+            if (!$fields) return self::unsupported('checkout_block');
+            if ('checkout-requirements' === $operation) {
+                return self::response(array('success' => true, 'supported' => true, 'fields' => $fields, 'codAvailable' => true,
+                    'checkoutOptions' => true, 'termsRequired' => (bool) $terms, 'nativeCheckoutUrl' => wc_get_checkout_url(), 'blockAdapter' => true)
+                    + ($terms ? array('terms' => $terms) : array()));
+            }
+            if ('checkout-create' === $operation) {
+                if (!self::block_terms_acceptance_matches($payload)) return self::response(array('success' => false, 'code' => 'TERMS_ACCEPTANCE_REQUIRED'), 409);
+                $receipt = ReplyNextAI_Block_Checkout::order($payload, $options, $fields);
+                return self::response($receipt ? array('success' => true, 'receipt' => $receipt) : array('success' => false, 'code' => 'ORDER_OUTCOME_UNKNOWN'), $receipt ? 200 : 503);
+            }
+            $runtime = new ReplyNextAI_Block_Checkout($payload['siteUrl']);
+            $options_only = 'checkout-options' === $operation;
+            return self::response(array('success' => true, 'supported' => true,
+                ($options_only ? 'options' : 'quote') => $runtime->evaluate($payload, $fields, $options_only)));
+        } catch (Throwable $ignored) {
+            return 'checkout-create' === $operation ? self::response(array('success' => false, 'code' => 'ORDER_OUTCOME_UNKNOWN'), 503) : self::unsupported('checkout_block');
+        }
+    }
+
+    private static function with_schema($data) {
+        require_once __DIR__ . '/class-replynextai-cart-handoff.php';
+        $page = function_exists('WC') ? get_post((int) get_option('woocommerce_checkout_page_id')) : null;
+        $mode = !$page ? 'unknown' : (has_block('woocommerce/checkout', $page) ? 'block' : (has_shortcode($page->post_content, 'woocommerce_checkout') ? 'classic' : 'unknown'));
+        $data['checkoutSchema'] = array('version' => 2, 'mode' => $mode,
+            'directAdapter' => !empty($data['supported']) ? (!empty($data['blockAdapter']) ? 'block-cod-v1' : 'classic') : null,
+            'cartHandoff' => (bool) ReplyNextAI_Cart_Handoff::checkout_url());
+        return $data;
+    }
+
     public static function admin_readiness($options) {
         if (!current_user_can('manage_options')) return array();
         try {
-            return self::runtime(array(), 'checkout-requirements', null, $options, true)->get_data();
+            if (self::block_page() && self::block_enabled()) return self::with_schema(self::block(array(), 'checkout-requirements', $options)->get_data());
+            return self::with_schema(self::runtime(array(), 'checkout-requirements', null, $options, true)->get_data());
         } catch (Throwable $ignored) {
             return array('success' => true, 'supported' => false, 'code' => 'NATIVE_CHECKOUT_REQUIRED', 'reason' => 'runtime_unavailable');
         }
@@ -94,8 +186,8 @@ final class ReplyNextAI_Checkout {
     }
 
     /** Current, published WooCommerce terms page and content revision. */
-    private static function terms_snapshot() {
-        if (!self::terms_required()) return null;
+    private static function terms_snapshot($block = false) {
+        if (!$block && !self::terms_required()) return null;
         $page_id = absint(get_option('woocommerce_terms_page_id', 0));
         $page = $page_id ? get_post($page_id) : null;
         if (!$page || 'publish' !== ($page->post_status ?? '') || 'page' !== ($page->post_type ?? '')) return null;
@@ -111,7 +203,15 @@ final class ReplyNextAI_Checkout {
 
     private static function terms_acceptance_matches($payload) {
         if (!self::terms_required()) return empty($payload['termsAcceptance']);
-        $terms = self::terms_snapshot();
+        return self::matches_terms_snapshot(self::terms_snapshot(), $payload);
+    }
+
+    public static function block_terms_acceptance_matches($payload) {
+        if (!self::terms_required() && !(int) get_option('woocommerce_terms_page_id')) return empty($payload['termsAcceptance']);
+        return ReplyNextAI_Block_Fields::enabled() && self::matches_terms_snapshot(self::terms_snapshot(true), $payload);
+    }
+
+    private static function matches_terms_snapshot($terms, $payload) {
         $acceptance = $payload['termsAcceptance'] ?? null;
         if (!$terms) return false;
         if (!is_array($acceptance) || array_diff(array_keys($acceptance), array('pageId', 'version', 'acceptedAt')) || (int) ($acceptance['pageId'] ?? 0) !== $terms['pageId'] || !is_string($acceptance['version'] ?? null) || !hash_equals($terms['version'], $acceptance['version']) || !is_int($acceptance['acceptedAt'] ?? null)) return false;

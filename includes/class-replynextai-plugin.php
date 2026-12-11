@@ -119,7 +119,11 @@ final class ReplyNextAI_Plugin {
         add_action('deleted_post', array($this, 'schedule_product_sync'), 20, 2);
         add_action('replynextai_deferred_product_sync', array($this, 'sync_products'));
         add_action('rest_api_init', array($this, 'register_commerce_routes'));
+        add_action('template_redirect', array($this, 'redeem_checkout_handoff'), 1);
+        add_action('replynextai_cart_claim_expire', 'delete_option');
         add_action('woocommerce_order_status_changed', array($this, 'send_chat_order_status_update'), 10, 3);
+        add_action('woocommerce_store_api_checkout_order_processed', array($this, 'guard_block_checkout'), PHP_INT_MAX);
+        add_action('woocommerce_store_api_checkout_update_order_from_request', array($this, 'bind_block_checkout_draft'), PHP_INT_MAX, 2);
         add_action('woocommerce_payment_complete', array($this, 'send_chat_payment_confirmation'), 10, 1);
         add_filter('woocommerce_order_actions', array($this, 'add_chat_shipment_action'), 10, 2);
         add_action('woocommerce_order_action_replynextai_confirm_shipment', array($this, 'confirm_chat_shipment'));
@@ -224,6 +228,12 @@ final class ReplyNextAI_Plugin {
     }
 
     public function register_commerce_routes() {
+        register_rest_route('replynextai/v1', '/checkout-reconcile', array(
+            'methods' => 'POST', 'callback' => array($this, 'checkout_reconcile'), 'permission_callback' => '__return_true',
+        ));
+        register_rest_route('replynextai/v1', '/checkout-handoff', array(
+            'methods' => 'POST', 'callback' => array($this, 'checkout_handoff'), 'permission_callback' => '__return_true',
+        ));
         register_rest_route('replynextai/v1', '/checkout-create', array(
             'methods' => 'POST', 'callback' => array($this, 'checkout_create'),
             'permission_callback' => '__return_true', // Explicit signed confirmation plus durable idempotency.
@@ -264,6 +274,36 @@ final class ReplyNextAI_Plugin {
     public function checkout_create($request) {
         require_once __DIR__ . '/class-replynextai-checkout.php';
         return ReplyNextAI_Checkout::handle($request, $this->checkout_options(), 'checkout-create');
+    }
+
+    public function checkout_handoff($request) {
+        require_once __DIR__ . '/class-replynextai-checkout.php';
+        return ReplyNextAI_Checkout::handle($request, $this->checkout_options(), 'checkout-handoff');
+    }
+
+    public function checkout_reconcile($request) {
+        require_once __DIR__ . '/class-replynextai-checkout.php';
+        return ReplyNextAI_Checkout::handle($request, $this->checkout_options(), 'checkout-reconcile');
+    }
+
+    public function guard_block_checkout($order) {
+        if ('1' !== $order->get_meta('_replynext_block_cod')) return;
+        require_once __DIR__ . '/class-replynextai-checkout.php';
+        require_once __DIR__ . '/class-replynextai-block-checkout.php';
+        ReplyNextAI_Block_Checkout::guard_native_confirmation($order);
+    }
+
+    public function bind_block_checkout_draft($order, $request) {
+        if (!$request->get_header('x-replynext-block-claim')) return;
+        require_once __DIR__ . '/class-replynextai-checkout.php';
+        require_once __DIR__ . '/class-replynextai-block-checkout.php';
+        ReplyNextAI_Block_Checkout::bind_native_draft($order, $request);
+    }
+
+    public function redeem_checkout_handoff() {
+        if (!isset($_GET['replynext_cart']) && !isset($_POST['replynext_cart'])) return;
+        require_once __DIR__ . '/class-replynextai-cart-handoff.php';
+        ReplyNextAI_Cart_Handoff::redeem($this->checkout_options());
     }
 
     public function checkout_requirements($request) {
