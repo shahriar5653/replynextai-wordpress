@@ -2,6 +2,9 @@
 if (!defined('ABSPATH')) exit;
 require_once __DIR__ . '/class-replynextai-block-fields.php';
 
+/** Fixed codes only; never return Store API error text or customer data. */
+final class ReplyNextAI_Block_Preview_Rejection extends RuntimeException {}
+
 /** Native Store API transport. No browser cookies, customer login or shared WC cart. */
 final class ReplyNextAI_Block_Checkout {
     private $token = '';
@@ -137,21 +140,21 @@ final class ReplyNextAI_Block_Checkout {
         $rates = array();
         $selected = $payload['shippingRateId'] ?? '';
         if ($needs_shipping) {
-            if (count($packages) !== 1 || 0 !== ($packages[0]['package_id'] ?? null)) throw new RuntimeException();
+            if (count($packages) !== 1 || 0 !== ($packages[0]['package_id'] ?? null)) throw new ReplyNextAI_Block_Preview_Rejection('custom_shipping');
             foreach ($packages[0]['shipping_rates'] ?? array() as $rate) {
                 if (!in_array($rate['method_id'] ?? null, array('flat_rate', 'free_shipping', 'local_pickup'), true) ||
-                    !preg_match('/^[a-zA-Z0-9_:-]{1,1024}$/D', $rate['rate_id'] ?? '') || ($rate['currency_minor_unit'] ?? null) !== 2) throw new RuntimeException();
+                    !preg_match('/^[a-zA-Z0-9_:-]{1,1024}$/D', $rate['rate_id'] ?? '') || ($rate['currency_minor_unit'] ?? null) !== 2) throw new ReplyNextAI_Block_Preview_Rejection('custom_shipping');
                 $rates[$rate['rate_id']] = array('id' => $rate['rate_id'], 'title' => sanitize_text_field($rate['name']), 'price' => self::money($rate['price']), 'currency' => $rate['currency_code']);
             }
             if ($options_only && '' === $selected && count($rates) !== 1) return self::options(true, $rates, '', false);
             if ($options_only && '' === $selected) $selected = array_key_first($rates);
-            if (!isset($rates[$selected])) throw new RuntimeException();
+            if (!isset($rates[$selected])) throw new ReplyNextAI_Block_Preview_Rejection($rates ? 'shipping_selection_changed' : 'shipping_unavailable');
             $cart = $this->call('POST', 'cart/select-shipping-rate', array('package_id' => 0, 'rate_id' => $selected));
             $confirmed = array_filter($cart['shipping_rates'][0]['shipping_rates'] ?? array(), static function ($rate) use ($selected) {
                 return ($rate['rate_id'] ?? null) === $selected && true === ($rate['selected'] ?? null);
             });
             if (count($confirmed) !== 1) throw new RuntimeException();
-        } elseif ('' !== $selected) throw new RuntimeException();
+        } elseif ('' !== $selected) throw new ReplyNextAI_Block_Preview_Rejection('shipping_selection_changed');
 
         $totals = $cart['totals'] ?? array();
         $items = $cart['items'] ?? array();
@@ -161,7 +164,7 @@ final class ReplyNextAI_Block_Checkout {
             || ($totals['currency_minor_unit'] ?? null) !== 2 || ($totals['currency_code'] ?? null) !== get_woocommerce_currency()) throw new RuntimeException();
         $cod = in_array('cod', $cart['payment_methods'] ?? array(), true);
         if ($options_only) return self::options($needs_shipping, $rates, $selected, $cod);
-        if (!$cod || 'cod' !== ($payload['paymentMethod'] ?? null)) throw new RuntimeException();
+        if (!$cod || 'cod' !== ($payload['paymentMethod'] ?? null)) throw new ReplyNextAI_Block_Preview_Rejection('payment_unavailable');
         return array('currency' => $totals['currency_code'],
             'lines' => array(array('productId' => $line['productId'], 'variationId' => $line['variationId'], 'quantity' => $line['quantity'],
                 'title' => sanitize_text_field($items[0]['name']), 'total' => self::money($items[0]['totals']['line_total']))),

@@ -122,8 +122,12 @@ final class ReplyNextAI_Checkout {
         try {
             $country = $payload['country'] ?? ($payload['customer']['billing_country'] ?? wc_get_base_location()['country']);
             $shipping = $payload['shippingCountry'] ?? ($payload['customer']['shipping_country'] ?? null);
-            if (!is_string($country) || !preg_match('/^[A-Z]{2}$/D', $country)
-                || ($shipping !== null && (!is_string($shipping) || !preg_match('/^[A-Z]{2}$/D', $shipping)))) return self::unsupported('checkout_fields');
+            if (!is_string($country) || !preg_match('/^[A-Z]{2}$/D', $country) || !isset(WC()->countries->get_allowed_countries()[$country])) {
+                return self::response(array('success' => false, 'code' => 'INVALID_CHECKOUT_DESTINATION', 'invalidFields' => array('billing_country')), 400);
+            }
+            if ($shipping !== null && (!is_string($shipping) || !preg_match('/^[A-Z]{2}$/D', $shipping) || !isset(WC()->countries->get_shipping_countries()[$shipping]))) {
+                return self::response(array('success' => false, 'code' => 'INVALID_CHECKOUT_DESTINATION', 'invalidFields' => array('shipping_country')), 400);
+            }
             $fields = ReplyNextAI_Block_Checkout::requirements($country, self::FIELDS, $shipping);
             if (!$fields) return self::unsupported('checkout_block');
             if ('checkout-requirements' === $operation) {
@@ -136,12 +140,19 @@ final class ReplyNextAI_Checkout {
                 $receipt = ReplyNextAI_Block_Checkout::order($payload, $options, $fields);
                 return self::response($receipt ? array('success' => true, 'receipt' => $receipt) : array('success' => false, 'code' => 'ORDER_OUTCOME_UNKNOWN'), $receipt ? 200 : 503);
             }
+            foreach ($fields as $field) {
+                if ($field['required'] && '' === trim($payload['customer'][$field['id']] ?? '')) {
+                    return self::response(array('success' => true, 'supported' => false, 'code' => 'CUSTOMER_INFORMATION_REQUIRED', 'fields' => $fields));
+                }
+            }
             $runtime = new ReplyNextAI_Block_Checkout($payload['siteUrl']);
             $options_only = 'checkout-options' === $operation;
             return self::response(array('success' => true, 'supported' => true,
                 ($options_only ? 'options' : 'quote') => $runtime->evaluate($payload, $fields, $options_only)));
+        } catch (ReplyNextAI_Block_Preview_Rejection $failure) {
+            return 'checkout-create' === $operation ? self::response(array('success' => false, 'code' => 'ORDER_OUTCOME_UNKNOWN'), 503) : self::unsupported($failure->getMessage());
         } catch (Throwable $ignored) {
-            return 'checkout-create' === $operation ? self::response(array('success' => false, 'code' => 'ORDER_OUTCOME_UNKNOWN'), 503) : self::unsupported('checkout_block');
+            return 'checkout-create' === $operation ? self::response(array('success' => false, 'code' => 'ORDER_OUTCOME_UNKNOWN'), 503) : self::unsupported('runtime_unavailable');
         }
     }
 
@@ -285,7 +296,7 @@ final class ReplyNextAI_Checkout {
             $customer = isset($payload['customer']) && is_array($payload['customer']) ? $payload['customer'] : array();
             $base = wc_get_base_location();
             $country = isset($payload['country']) ? $payload['country'] : (isset($customer['billing_country']) ? $customer['billing_country'] : $base['country']);
-            if (!is_string($country) || !preg_match('/^[A-Z]{2}$/D', $country) || !isset($wc->countries->get_allowed_countries()[$country])) return self::unsupported();
+            if (!is_string($country) || !preg_match('/^[A-Z]{2}$/D', $country) || !isset($wc->countries->get_allowed_countries()[$country])) return self::response(array('success' => false, 'code' => 'INVALID_CHECKOUT_DESTINATION', 'invalidFields' => array('billing_country')), 400);
             $wc->customer->set_billing_country($country); $wc->customer->set_shipping_country($country);
             foreach ($customer as $key => $value) {
                 if (!in_array($key, self::FIELDS, true) || !is_string($value) || strlen($value) > 255 || preg_match('/[\x00-\x1f<>]/', $value)) return self::response(array('success' => false, 'error' => 'Invalid checkout information'), 400);
@@ -323,7 +334,8 @@ final class ReplyNextAI_Checkout {
             if (!$modern && $unpaid && !self::payment_titles($configured, true)) return self::unsupported();
             if (!isset($payload['lines'], $payload['customer']) || !is_array($payload['customer'])) return self::response(array('success' => false, 'error' => 'Invalid checkout information'), 400);
             foreach ($fields as $field) if ($field['required'] && (!isset($customer[$field['id']]) || !strlen(trim($customer[$field['id']])))) return self::response(array('success' => true, 'supported' => false, 'code' => 'CUSTOMER_INFORMATION_REQUIRED', 'fields' => $fields));
-            if (!self::valid_address($customer, $country)) return self::response(array('success' => false, 'code' => 'INVALID_CHECKOUT_DESTINATION', 'error' => 'Invalid checkout information'), 400);
+            $invalid = self::invalid_address_fields($customer, $country);
+            if ($invalid) return self::response(array('success' => false, 'code' => 'INVALID_CHECKOUT_DESTINATION', 'invalidFields' => $invalid, 'error' => 'Invalid checkout information'), 400);
             $lines = self::products($payload['lines']);
             if (false === $lines) return self::unsupported('product_unavailable');
             add_filter('woocommerce_cart_session_initialize', $disable_session_hooks, PHP_INT_MAX);
@@ -336,15 +348,16 @@ final class ReplyNextAI_Checkout {
             // run (those callbacks can make remote carrier requests).
             $shipping_required = $cart->needs_shipping();
             $requested_rate = $payload['shippingRateId'] ?? null;
-            if (!$shipping_required && null !== $requested_rate) return self::unsupported();
+            if (!$shipping_required && null !== $requested_rate) return self::unsupported('shipping_selection_changed');
             if ($shipping_required) {
-                if (!isset($wc->countries->get_shipping_countries()[$country])) return $show_options && null === $requested_rate ? self::choices_response(true, array(), null, array()) : self::unsupported();
+                if (!isset($wc->countries->get_shipping_countries()[$country])) return $show_options && null === $requested_rate ? self::choices_response(true, array(), null, array()) : self::unsupported('shipping_unavailable');
                 $packages = $cart->get_shipping_packages();
                 if (count($packages) !== 1 || !class_exists('WC_Shipping_Zones')) return self::unsupported('custom_shipping');
                 $package = reset($packages);
                 $methods = WC_Shipping_Zones::get_zone_matching_package($package)->get_shipping_methods(true);
                 if (!$methods && $show_options && null === $requested_rate) return self::choices_response(true, array(), null, array());
-                if (!$methods || count($methods) > 20 || (!$modern && count($methods) !== 1)) return self::unsupported();
+                if (!$methods) return self::unsupported('shipping_unavailable');
+                if (count($methods) > 20 || (!$modern && count($methods) !== 1)) return self::unsupported('custom_shipping');
                 $method_classes = $modern ? array('WC_Shipping_Flat_Rate', 'WC_Shipping_Free_Shipping', 'WC_Shipping_Local_Pickup') : array('WC_Shipping_Flat_Rate', 'WC_Shipping_Free_Shipping');
                 foreach ($methods as $method) if (!in_array(get_class($method), $method_classes, true)) return self::unsupported('custom_shipping');
             }
@@ -359,7 +372,8 @@ final class ReplyNextAI_Checkout {
                 $package = reset($packages);
                 $rates = $package['rates'] ?? array();
                 if (!$rates && $show_options && null === $requested_rate) return self::choices_response(true, array(), null, array());
-                if (!$rates || count($rates) > 20 || (!$modern && count($rates) !== 1)) return self::unsupported();
+                if (!$rates) return self::unsupported('shipping_unavailable');
+                if (count($rates) > 20 || (!$modern && count($rates) !== 1)) return self::unsupported('custom_shipping');
                 $method_ids = $modern ? array('flat_rate', 'free_shipping', 'local_pickup') : array('flat_rate', 'free_shipping');
                 foreach ($rates as $rate) {
                     $id = (string) $rate->get_id();
@@ -373,7 +387,7 @@ final class ReplyNextAI_Checkout {
                 // A modern quote/order must carry the exact reviewed shipping ID.
                 if ($modern && !$show_options && null === $requested_rate) return self::unsupported();
                 $rate_id = $requested_rate ?? array_key_first($shipping_rates);
-                if (!isset($shipping_rates[$rate_id])) return self::unsupported();
+                if (!isset($shipping_rates[$rate_id])) return self::unsupported('shipping_selection_changed');
                 $rate_title = $shipping_rates[$rate_id]['title'];
                 $session->set('chosen_shipping_methods', array($rate_id));
                 $cart->calculate_totals();
@@ -388,8 +402,8 @@ final class ReplyNextAI_Checkout {
                 $titles = $website_payment && (float) $cart->get_total('edit') > 0 ? self::payment_titles($available) : array();
                 if ($titles) $payments['unpaid'] = array('id' => 'unpaid', 'methods' => $titles);
                 if ($show_options) return self::choices_response($shipping_required, array_values($shipping_rates), $rate_id ?: null, array_values($payments));
-                if (!isset($payments[$selected_payment])) return self::unsupported();
-            } elseif ((!$unpaid && (!$cod || !$gateway->is_available())) || ($unpaid && (!self::payment_titles(self::gateways(true), true) || (float) $cart->get_total('edit') <= 0))) return self::unsupported();
+                if (!isset($payments[$selected_payment])) return self::unsupported('payment_unavailable');
+            } elseif ((!$unpaid && (!$cod || !$gateway->is_available())) || ($unpaid && (!self::payment_titles(self::gateways(true), true) || (float) $cart->get_total('edit') <= 0))) return self::unsupported('payment_unavailable');
             $quoted = array();
             foreach ($cart->get_cart() as $key => $item) {
                 if (!isset($lines[$key]) || $item['quantity'] !== $lines[$key]['quantity'] || $item['product_id'] !== $lines[$key]['product_id'] || $item['variation_id'] !== $lines[$key]['variation_id']) return self::unsupported();
@@ -419,13 +433,14 @@ final class ReplyNextAI_Checkout {
         return array_values($fields);
     }
 
-    private static function valid_address($customer, $country) {
-        if (isset($customer['billing_email']) && '' !== $customer['billing_email'] && !is_email($customer['billing_email'])) return false;
-        if (isset($customer['billing_phone']) && '' !== $customer['billing_phone'] && !WC_Validation::is_phone($customer['billing_phone'])) return false;
+    private static function invalid_address_fields($customer, $country) {
+        $invalid = array();
+        if (isset($customer['billing_email']) && '' !== $customer['billing_email'] && !is_email($customer['billing_email'])) $invalid[] = 'billing_email';
+        if (isset($customer['billing_phone']) && '' !== $customer['billing_phone'] && !WC_Validation::is_phone($customer['billing_phone'])) $invalid[] = 'billing_phone';
         $states = WC()->countries->get_states($country);
-        if (is_array($states) && count($states) && (!isset($customer['billing_state']) || !isset($states[$customer['billing_state']]))) return false;
-        if (!empty($customer['billing_postcode']) && !WC_Validation::is_postcode($customer['billing_postcode'], $country)) return false;
-        return true;
+        if (is_array($states) && count($states) && (!isset($customer['billing_state']) || !isset($states[$customer['billing_state']]))) $invalid[] = 'billing_state';
+        if (!empty($customer['billing_postcode']) && !WC_Validation::is_postcode($customer['billing_postcode'], $country)) $invalid[] = 'billing_postcode';
+        return $invalid;
     }
 
     private static function normalize_customer_state($customer) {
