@@ -10,7 +10,7 @@ final class ReplyNextAI_Block_Checkout {
     public function __construct($origin) { $this->origin = $origin; }
 
     public static function enabled() {
-        return defined('REPLYNEXTAI_BLOCK_COD') && true === REPLYNEXTAI_BLOCK_COD;
+        return !defined('REPLYNEXTAI_BLOCK_COD') || true === REPLYNEXTAI_BLOCK_COD;
     }
 
     private function call($method, $route, $body = null, $claim = null) {

@@ -15,6 +15,7 @@ function get_permalink($id) { return 'https://store.example/terms/'; }
 function esc_url_raw($url) { return $url; }
 function wp_json_encode($value, $flags = 0) { return json_encode($value, $flags); }
 function has_block($name, $post) { global $quote_test; return $quote_test['block']; }
+function parse_blocks($content) { return array(array('blockName' => 'woocommerce/checkout', 'innerBlocks' => array())); }
 function wc_terms_and_conditions_checkbox_enabled() { global $quote_test; return $quote_test['terms']; }
 function wc_get_price_decimals() { return 2; }
 function wc_get_base_location() { return array('country' => 'BD'); }
@@ -117,7 +118,7 @@ $calculations_before_readiness = $quote_test['calculations'];
 $readiness = ReplyNextAI_Checkout::admin_readiness($options);
 expect_checkout($readiness['supported'] === true && $readiness['codAvailable'] === true && $quote_test['calculations'] === $calculations_before_readiness, 'readiness only reads the store configuration, without running cart totals');
 $quote_test['block'] = true;
-expect_checkout(ReplyNextAI_Checkout::admin_readiness($options)['reason'] === 'checkout_block', 'Checkout Block has a specific actionable reason');
+expect_checkout(ReplyNextAI_Checkout::admin_readiness($options)['reason'] === 'checkout_block', 'Block checkout without Store API support retains the website fallback');
 $quote_test['block'] = false;
 $quote_test['checkout_page_status'] = 'draft';
 expect_checkout(ReplyNextAI_Checkout::admin_readiness($options)['reason'] === 'checkout_page_missing', 'an unpublished checkout page is not rated ready');
@@ -214,8 +215,6 @@ expect_checkout(ReplyNextAI_Checkout::handle(new QuoteRequest($ambiguous, 'check
 unset($quote_test['states']);
 require_once __DIR__ . '/../includes/class-replynextai-block-fields.php';
 $block_terms = array('pageId' => 7, 'version' => hash('sha256', "7\n2026-12-01 12:00:00\nStore Terms\nTerms text"), 'acceptedAt' => (int) floor(microtime(true) * 1000));
-expect_checkout(!ReplyNextAI_Checkout::block_terms_acceptance_matches(array('termsAcceptance' => $block_terms)), 'Block Terms cannot be accepted while Phase 4 is disabled');
-define('REPLYNEXTAI_BLOCK_DYNAMIC_FIELDS', true);
 expect_checkout(!ReplyNextAI_Checkout::block_terms_acceptance_matches(array()), 'Block Terms require explicit acceptance');
 expect_checkout(ReplyNextAI_Checkout::block_terms_acceptance_matches(array('termsAcceptance' => $block_terms)), 'explicitly accepted current Block Terms');
 $block_terms['version'] = str_repeat('a', 64);

@@ -4,7 +4,7 @@ Tags: live chat, ai chatbot, customer support, woocommerce, whatsapp
 Requires at least: 6.0
 Tested up to: 7.1.5
 Requires PHP: 7.4
-Stable tag: 1.4.17
+Stable tag: 1.4.18
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -153,6 +153,10 @@ Unsupported terms configuration uses the store's native checkout. Enable the
 desired payment-link options under ReplyNext AI > WooCommerce.
 
 == Changelog ==
+
+= 1.4.18 =
+* Detect Classic and Block Checkout automatically. Eligible Block checkouts can use COD and supported registered fields by default.
+* Set REPLYNEXTAI_BLOCK_COD or REPLYNEXTAI_BLOCK_DYNAMIC_FIELDS to false in wp-config.php to disable either feature. Unsupported checkouts still use the website checkout.
 
 = 1.4.17 =
 * Add secure, single-use WooCommerce cart handoff and checkout capability reporting.

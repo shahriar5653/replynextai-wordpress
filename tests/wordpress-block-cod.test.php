@@ -2,6 +2,16 @@
 define('ABSPATH', __DIR__);
 require_once __DIR__ . '/../includes/class-replynextai-block-checkout.php';
 function check_block($value, $label) { if (!$value) throw new LogicException($label); }
+if (($argv[1] ?? '') === 'disable-cod') {
+    define('REPLYNEXTAI_BLOCK_COD', false);
+    check_block(!ReplyNextAI_Block_Checkout::enabled() && ReplyNextAI_Block_Fields::enabled(), 'COD can be disabled independently');
+    exit;
+}
+if (($argv[1] ?? '') === 'disable-fields') {
+    define('REPLYNEXTAI_BLOCK_DYNAMIC_FIELDS', false);
+    check_block(ReplyNextAI_Block_Checkout::enabled() && !ReplyNextAI_Block_Fields::enabled(), 'dynamic fields can be disabled independently');
+    exit;
+}
 function add_query_arg($name, $value, $url) { return $url . '?' . http_build_query(array($name => $value)); }
 function wp_json_encode($data, $flags = 0) { return json_encode($data, $flags); }
 function is_wp_error($value) { return false; }
@@ -115,7 +125,7 @@ function wp_safe_remote_request($url, $args) {
 }
 $calls = array();
 $simulate_lost_response = false;
-check_block(!ReplyNextAI_Block_Checkout::enabled(), 'disabled by default');
+check_block(ReplyNextAI_Block_Checkout::enabled() && ReplyNextAI_Block_Fields::enabled(), 'both enabled by default');
 $adapter = new ReplyNextAI_Block_Checkout('https://store.example');
 $quote = $adapter->evaluate(array('lines' => array(array('productId' => '42', 'variationId' => '43', 'quantity' => 2)),
     'customer' => array('billing_country' => 'BD', 'billing_email' => 'example@example.test'), 'shippingRateId' => 'flat_rate:7',
@@ -124,7 +134,6 @@ check_block($quote['total'] === '270.00' && $quote['shipping'] === '50.00' && $q
 check_block(!in_array('/wc/store/v1/checkout', $calls, true), 'quote never touches native checkout');
 check_block($adapter->submit($quote)['order_id'] === 100, 'native checkout response');
 $calls = array();
-define('REPLYNEXTAI_BLOCK_COD', true);
 $simulate_lost_response = true;
 $payload = array('companyId' => 12, 'siteUrl' => 'https://store.example', 'confirmed' => true,
     'idempotencyKey' => str_repeat('a', 64), 'expectedQuote' => $quote,
@@ -138,7 +147,6 @@ check_block($receipt === array('orderId' => '100', 'orderNumber' => '100', 'stat
 $before = $calls;
 check_block(ReplyNextAI_Block_Checkout::order($payload, $settings, $fields) === $receipt && $before === $calls, 'replay never resubmits');
 check_block(ReplyNextAI_Block_Checkout::order(array_replace($payload, array('customer' => array('billing_country' => 'DE'))), $settings, $fields, true) === null && $before === $calls, 'changed request cannot recover the other receipt');
-define('REPLYNEXTAI_BLOCK_DYNAMIC_FIELDS', true);
 $simulate_lost_response = false;
 $custom_case = true;
 $required_bd = array('customer' => array('properties' => array('billing_address' =>

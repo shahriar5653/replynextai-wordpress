@@ -8,7 +8,7 @@ interface ReplyNextAI_Block_Extension_Compatibility {
 
 final class ReplyNextAI_Block_Fields {
     public static function enabled() {
-        return defined('REPLYNEXTAI_BLOCK_DYNAMIC_FIELDS') && true === REPLYNEXTAI_BLOCK_DYNAMIC_FIELDS;
+        return !defined('REPLYNEXTAI_BLOCK_DYNAMIC_FIELDS') || true === REPLYNEXTAI_BLOCK_DYNAMIC_FIELDS;
     }
 
     private static function clean($value, $limit) {
