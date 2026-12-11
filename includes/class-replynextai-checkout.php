@@ -422,10 +422,19 @@ final class ReplyNextAI_Checkout {
     private static function fields($groups) {
         $fields = array();
         foreach ($groups as $group => $items) foreach ($items as $id => $field) {
-            if ('account' === $group) continue; // Guest checkout is required above.
+            // Classic chat fixes ship_to_different_address=false. Native checkout
+            // validates billing and mirrors it; inactive shipping fields must
+            // not reintroduce fields removed by the merchant's billing editor.
+            if ('account' === $group || (!empty($field['hidden']) && empty($field['required']))) continue;
+            if ('shipping' === $group) {
+                $mirrored = 'billing_' . substr($id, strlen('shipping_'));
+                if (!empty($field['required']) && (0 !== strpos($id, 'shipping_') || !in_array($mirrored, self::FIELDS, true) ||
+                    !in_array($field['type'] ?? 'text', array('text', 'email', 'tel', 'country', 'state'), true))) return false;
+                continue;
+            }
             if ('order_comments' === $id && empty($field['required'])) continue;
             if (in_array($id, array('billing_company', 'shipping_company'), true) && empty($field['required'])) continue;
-            $mapped = 'shipping' === $group ? str_replace('shipping_', 'billing_', $id) : $id;
+            $mapped = $id;
             if (!in_array($mapped, self::FIELDS, true) || !in_array(isset($field['type']) ? $field['type'] : 'text', array('text', 'email', 'tel', 'country', 'state'), true)) return false;
             $required = !empty($field['required']);
             $fields[$mapped] = array('id' => $mapped, 'required' => $required || (!empty($fields[$mapped]['required'])));
@@ -438,7 +447,7 @@ final class ReplyNextAI_Checkout {
         if (isset($customer['billing_email']) && '' !== $customer['billing_email'] && !is_email($customer['billing_email'])) $invalid[] = 'billing_email';
         if (isset($customer['billing_phone']) && '' !== $customer['billing_phone'] && !WC_Validation::is_phone($customer['billing_phone'])) $invalid[] = 'billing_phone';
         $states = WC()->countries->get_states($country);
-        if (is_array($states) && count($states) && (!isset($customer['billing_state']) || !isset($states[$customer['billing_state']]))) $invalid[] = 'billing_state';
+        if (is_array($states) && count($states) && !empty($customer['billing_state']) && !isset($states[$customer['billing_state']])) $invalid[] = 'billing_state';
         if (!empty($customer['billing_postcode']) && !WC_Validation::is_postcode($customer['billing_postcode'], $country)) $invalid[] = 'billing_postcode';
         return $invalid;
     }

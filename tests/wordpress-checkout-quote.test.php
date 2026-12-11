@@ -43,6 +43,11 @@ class WC_Checkout {
         global $quote_test;
         $fields = array('billing' => array('billing_first_name' => array('required' => true), 'billing_phone' => array('type' => 'tel', 'required' => true), 'billing_address_1' => array('required' => true), 'billing_country' => array('type' => 'country', 'required' => true)), 'order' => array('order_comments' => array('required' => false)));
         $fields['billing']['billing_company'] = array('required' => false);
+        if (!empty($quote_test['custom_shipping_fields'])) {
+            unset($fields['billing']['billing_country']);
+            $fields['shipping'] = array('shipping_country' => array('type' => 'country', 'required' => true), 'shipping_state' => array('type' => 'state', 'required' => true));
+            if ('unknown' === $quote_test['custom_shipping_fields']) $fields['shipping']['shipping_custom_field'] = array('required' => true);
+        }
         if (WC()->customer->get_billing_country() === 'DE') $fields['billing']['billing_postcode'] = array('required' => true);
         if ($quote_test['custom']) $fields['billing']['required_custom_field'] = array('required' => true);
         return $fields;
@@ -199,6 +204,15 @@ expect_checkout(array($wc->cart, $wc->customer, $wc->session, $wc->shipping()->p
 $quote_test['states'] = array('BD' => array('BD-13' => 'Dhaka', 'BD-15' => 'Faridpur'));
 $quote_test['not_shippable'] = false;
 $quote_test['digital'] = false;
+$quote_test['custom_shipping_fields'] = true;
+$custom = $quote_payload;
+unset($custom['customer']['billing_country']);
+$custom_fields = ReplyNextAI_Checkout::handle(new QuoteRequest(array('companyId' => 12, 'siteUrl' => 'https://store.example'), 'checkout-requirements'), $links, 'checkout-requirements')->data['fields'];
+expect_checkout(array_column($custom_fields, 'id') === array('billing_first_name', 'billing_phone', 'billing_address_1'), 'classic same-address checkout respects the merchant three-field billing schema');
+expect_checkout(!empty($choices($custom, $links)['supported']), 'checkout options do not require absent optional district or country');
+$quote_test['custom_shipping_fields'] = 'unknown';
+expect_checkout(empty($choices($custom, $links)['supported']), 'unrecognized required shipping extension field stays unsupported');
+unset($quote_test['custom_shipping_fields']);
 foreach (array('Dhaka', 'dhaka', 'BD-13', 'Faridpur', 'faridpur') as $district) {
     $named = $quote_payload;
     $named['customer']['billing_state'] = $district;

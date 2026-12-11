@@ -464,6 +464,10 @@ final class ReplyNextAI_Plugin {
                 'title' => sanitize_text_field($variant->get_name()),
                 'selectedOptions' => array(),
             );
+            if ($is_variable) {
+                $image_id = $variant->get_image_id('edit');
+                if ($image_id) $row['imageUrl'] = esc_url_raw(wp_get_attachment_image_url($image_id, 'woocommerce_thumbnail') ?: '', array('http', 'https'));
+            }
             foreach ($is_variable ? (array) $variant->get_attributes() : array() as $name => $value) {
                 if (!is_scalar($value) || '' === (string) $value) continue;
                 $taxonomy = str_replace('attribute_', '', (string) $name);
