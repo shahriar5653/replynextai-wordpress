@@ -63,7 +63,8 @@ final class ReplyNextAI_Block_Fields {
                 $key = $scope ? $scope . '~' . $id : $id;
                 $result[] = array('id' => $key, 'required' => $required_here,
                     'label' => ($scope ? ucfirst($scope) . ' ' : '') . $label, 'type' => $type)
-                    + ($options ? array('options' => array_values($options)) : array());
+                    + ($options ? array('options' => array_values($options)) : array())
+                    + (is_array($required) || is_array($field['hidden'] ?? false) ? array('conditional' => 'destination') : array());
             }
         }
         return $result;

@@ -1092,6 +1092,7 @@ final class ReplyNextAI_Plugin {
             'terms_unavailable' => __('The required Terms page could not be verified. Check the published Terms page in WooCommerce settings.', 'replynext-ai-chat-assistant-for-woocommerce'),
             'guest_checkout_disabled' => __('This store requires an account. Customers must finish on the store website.', 'replynext-ai-chat-assistant-for-woocommerce'),
             'checkout_fields' => __('Some checkout fields need the store website.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'checkout_validation' => __('A checkout validation extension requires the store website.', 'replynext-ai-chat-assistant-for-woocommerce'),
             'payment_unavailable' => __('No supported payment method in chat. Check COD or Chat payment links.', 'replynext-ai-chat-assistant-for-woocommerce'),
             'currency_precision' => __('This store’s price precision is not supported in chat.', 'replynext-ai-chat-assistant-for-woocommerce'),
         );

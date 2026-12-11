@@ -26,6 +26,7 @@ function is_email($value) { return filter_var($value, FILTER_VALIDATE_EMAIL); }
 function add_filter($name, $callback, $priority = 10) { global $filters; $filters[$name][$priority][] = $callback; }
 function remove_filter($name, $callback, $priority = 10) { global $filters; if (isset($filters[$name][$priority])) $filters[$name][$priority] = array_filter($filters[$name][$priority], function ($item) use ($callback) { return $item !== $callback; }); }
 function apply_filters($name, $value) { global $filters; foreach (isset($filters[$name]) ? $filters[$name] : array() as $callbacks) foreach ($callbacks as $callback) $value = $callback($value); return $value; }
+function has_action($hook) { global $quote_test; return 'woocommerce_checkout_process' === $hook && !empty($quote_test['browser_validation']) ? 10 : false; }
 function post_password_required($id) { return false; }
 function wc_get_cart_item_data_hash($product) { return 'local-fixture-hash'; }
 function wc_get_held_stock_quantity($product) { return 0; }
@@ -213,6 +214,9 @@ expect_checkout(!empty($choices($custom, $links)['supported']), 'checkout option
 $quote_test['custom_shipping_fields'] = 'unknown';
 expect_checkout(empty($choices($custom, $links)['supported']), 'unrecognized required shipping extension field stays unsupported');
 unset($quote_test['custom_shipping_fields']);
+$quote_test['browser_validation'] = true;
+expect_checkout($choices($custom, $links)['reason'] === 'checkout_validation', 'browser-only required validation fails closed');
+unset($quote_test['browser_validation']);
 foreach (array('Dhaka', 'dhaka', 'BD-13', 'Faridpur', 'faridpur') as $district) {
     $named = $quote_payload;
     $named['customer']['billing_state'] = $district;

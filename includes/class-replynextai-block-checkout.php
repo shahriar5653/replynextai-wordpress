@@ -1,6 +1,7 @@
 <?php
 if (!defined('ABSPATH')) exit;
 require_once __DIR__ . '/class-replynextai-block-fields.php';
+require_once __DIR__ . '/class-replynextai-checkout-fields.php';
 
 /** Fixed codes only; never return Store API error text or customer data. */
 final class ReplyNextAI_Block_Preview_Rejection extends RuntimeException {}
@@ -41,7 +42,8 @@ final class ReplyNextAI_Block_Checkout {
     }
 
     /** Discover core store fields using Woo country rules; unknown fields fail closed. */
-    public static function requirements($country, $allowed_fields, $shipping_country = null) {
+    public static function requirements($country, $allowed_fields, $shipping_country = null, &$reason = null) {
+        $reason = 'checkout_block';
         $package = '\Automattic\WooCommerce\Blocks\Package';
         $field_service = \Automattic\WooCommerce\Blocks\Domain\Services\CheckoutFields::class;
         if (!class_exists($package) || !class_exists($field_service) ||
@@ -49,9 +51,11 @@ final class ReplyNextAI_Block_Checkout {
             (int) wc_get_price_decimals() !== 2 || !isset(WC()->countries->get_allowed_countries()[$country])) return null;
         $registered = $package::container()->get($field_service)->get_additional_fields();
         $dynamic = ReplyNextAI_Block_Fields::enabled();
-        if ($registered && !$dynamic) return null;
+        if ($registered && !$dynamic) { $reason = 'checkout_fields'; return null; }
         $extra = ReplyNextAI_Block_Fields::discover($registered, $country, $shipping_country ?: $country);
-        if ($extra === null || ($shipping_country !== null && (!$dynamic || !isset(WC()->countries->get_shipping_countries()[$shipping_country])))) return null;
+        if ($extra === null || ($shipping_country !== null && (!$dynamic || !isset(WC()->countries->get_shipping_countries()[$shipping_country])))) {
+            $reason = 'checkout_fields'; return null;
+        }
         // Require the native expected-total protection instead of assuming all
         // installed WooCommerce versions enforce it.
         $routes = rest_get_server()->get_routes();
@@ -61,6 +65,7 @@ final class ReplyNextAI_Block_Checkout {
         }
         $gateway = WC()->payment_gateways()->payment_gateways()['cod'] ?? null;
         if (!$guarded || !$gateway || 'WC_Gateway_COD' !== get_class($gateway) || 'yes' !== $gateway->enabled) return null;
+        $reason = 'checkout_fields';
         $fields = array();
         foreach (array('billing_', 'shipping_') as $prefix) {
             foreach (WC()->countries->get_address_fields('shipping_' === $prefix && $shipping_country ? $shipping_country : $country, $prefix) as $id => $definition) {
@@ -74,10 +79,15 @@ final class ReplyNextAI_Block_Checkout {
                 if ($dynamic && 'shipping_' === $prefix) {
                     // Blank shipping fields use the billing address. A separate
                     // shipping country opts into Woo's destination requirements.
-                    $fields[$id] = array('id' => $id, 'required' => !!$shipping_country && $required,
-                        'label' => 'Shipping ' . str_replace('_', ' ', substr($id, 9)), 'type' => 'text');
+                    $definition['label'] = 'Shipping ' . ($definition['label'] ?? str_replace('_', ' ', substr($id, 9)));
+                    $native = ReplyNextAI_Checkout_Fields::core($id, $definition, $shipping_country ?: $country, !!$shipping_country && $required, true);
+                    if (!$native) return null;
+                    $fields[$id] = $native;
                 } else {
-                    $fields[$key] = array('id' => $key, 'required' => $required || !empty($fields[$key]['required']));
+                    $native = $fields[$key] ?? ReplyNextAI_Checkout_Fields::core($key, $definition, $country, $required);
+                    if (!$native) return null;
+                    $native['required'] = $required || $native['required'];
+                    $fields[$key] = $native;
                 }
             }
         }

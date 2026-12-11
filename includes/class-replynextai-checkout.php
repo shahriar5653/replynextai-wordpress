@@ -1,5 +1,6 @@
 <?php
 if (!defined('ABSPATH')) exit;
+require_once __DIR__ . '/class-replynextai-checkout-fields.php';
 
 /** Signed classic-checkout runtime. Quotes are read-only; the separate create
  * handler requires a confirmed, operation-specific signed request and ledger.
@@ -128,8 +129,8 @@ final class ReplyNextAI_Checkout {
             if ($shipping !== null && (!is_string($shipping) || !preg_match('/^[A-Z]{2}$/D', $shipping) || !isset(WC()->countries->get_shipping_countries()[$shipping]))) {
                 return self::response(array('success' => false, 'code' => 'INVALID_CHECKOUT_DESTINATION', 'invalidFields' => array('shipping_country')), 400);
             }
-            $fields = ReplyNextAI_Block_Checkout::requirements($country, self::FIELDS, $shipping);
-            if (!$fields) return self::unsupported('checkout_block');
+            $fields = ReplyNextAI_Block_Checkout::requirements($country, self::FIELDS, $shipping, $reason);
+            if (!$fields) return self::unsupported($reason);
             if ('checkout-requirements' === $operation) {
                 return self::response(array('success' => true, 'supported' => true, 'fields' => $fields, 'codAvailable' => true,
                     'checkoutOptions' => true, 'termsRequired' => (bool) $terms, 'nativeCheckoutUrl' => wc_get_checkout_url(), 'blockAdapter' => true)
@@ -289,6 +290,7 @@ final class ReplyNextAI_Checkout {
             public function save_data($old_session_key = 0) {}
         };
         $disable_session_hooks = static function () { return false; };
+        $checkout_context = static function () { return true; };
         try {
             $wc->session = $session;
             $wc->customer = new WC_Customer(0, false);
@@ -306,9 +308,27 @@ final class ReplyNextAI_Checkout {
                 if (is_callable(array($wc->customer, $shipping_setter))) $wc->customer->$shipping_setter(trim($value));
             }
             $wc->customer->set_calculated_shipping(true);
+            // Same official checkout conditional as the storefront, scoped to
+            // this isolated native checkout. Do not emulate an admin, browser
+            // session, or the entire page lifecycle.
+            add_filter('woocommerce_is_checkout', $checkout_context, PHP_INT_MAX);
+            add_filter('woocommerce_cart_session_initialize', $disable_session_hooks, PHP_INT_MAX);
+            try { $cart = new WC_Cart(); } finally { remove_filter('woocommerce_cart_session_initialize', $disable_session_hooks, PHP_INT_MAX); }
+            $wc->cart = $cart;
+            if ('checkout-requirements' !== $operation && isset($payload['lines'])) {
+                $lines = self::products($payload['lines']);
+                if (false === $lines) return self::unsupported('product_unavailable');
+                // Native hooks can inspect this isolated cart; no add-to-cart
+                // side effects or browser cart/session are used.
+                $cart->set_cart_contents($lines);
+            }
             $checkout = new WC_Checkout();
             if ($checkout->is_registration_required()) return self::unsupported('guest_checkout_disabled');
-            $fields = self::fields($checkout->get_checkout_fields());
+            // This adapter runs native cart checks and after_checkout_validation
+            // at submission. Frontend process callbacks may read browser POST
+            // or side-effect a cart before validation; never skip them silently.
+            if (function_exists('has_action') && false !== has_action('woocommerce_checkout_process')) return self::unsupported('checkout_validation');
+            $fields = self::fields($checkout->get_checkout_fields(), $country);
             if (false === $fields) return self::unsupported('checkout_fields');
             $gateway = new WC_Gateway_COD();
             $cod = 'yes' === $gateway->enabled;
@@ -325,7 +345,7 @@ final class ReplyNextAI_Checkout {
             if ($unpaid) {
                 foreach ($fields as &$field) if ('billing_email' === $field['id']) $field['required'] = true;
                 unset($field);
-                if (!in_array('billing_email', array_column($fields, 'id'), true)) $fields[] = array('id' => 'billing_email', 'required' => true);
+                if (!in_array('billing_email', array_column($fields, 'id'), true)) $fields[] = array('id' => 'billing_email', 'label' => 'Email address', 'type' => 'email', 'required' => true);
             }
             if ('checkout-requirements' === $operation) {
                 $terms = self::terms_snapshot();
@@ -335,15 +355,9 @@ final class ReplyNextAI_Checkout {
             if (!isset($payload['lines'], $payload['customer']) || !is_array($payload['customer'])) return self::response(array('success' => false, 'error' => 'Invalid checkout information'), 400);
             foreach ($fields as $field) if ($field['required'] && (!isset($customer[$field['id']]) || !strlen(trim($customer[$field['id']])))) return self::response(array('success' => true, 'supported' => false, 'code' => 'CUSTOMER_INFORMATION_REQUIRED', 'fields' => $fields));
             $invalid = self::invalid_address_fields($customer, $country);
+            foreach ($fields as $field) if ('select' === $field['type'] && !empty($customer[$field['id']]) &&
+                !in_array($customer[$field['id']], array_column($field['options'], 'value'), true)) $invalid[] = $field['id'];
             if ($invalid) return self::response(array('success' => false, 'code' => 'INVALID_CHECKOUT_DESTINATION', 'invalidFields' => $invalid, 'error' => 'Invalid checkout information'), 400);
-            $lines = self::products($payload['lines']);
-            if (false === $lines) return self::unsupported('product_unavailable');
-            add_filter('woocommerce_cart_session_initialize', $disable_session_hooks, PHP_INT_MAX);
-            try { $cart = new WC_Cart(); } finally { remove_filter('woocommerce_cart_session_initialize', $disable_session_hooks, PHP_INT_MAX); }
-            $wc->cart = $cart;
-            // Populate a fresh cart directly: never fire add_to_cart hooks that
-            // can update a real user's persistent cart or customer metadata.
-            $cart->set_cart_contents($lines);
             // Reject unsupported shipping providers BEFORE their rate callbacks
             // run (those callbacks can make remote carrier requests).
             $shipping_required = $cart->needs_shipping();
@@ -413,13 +427,14 @@ final class ReplyNextAI_Checkout {
                 + ($rate_title ? array('shippingRateTitle' => $rate_title) : array()) + array('paymentMethod' => $unpaid ? 'unpaid' : 'cod') + ($modern ? array('optionsSelected' => true) : array());
             return $continuation ? $continuation($quote, $cart, $checkout, $gateway) : self::response(array('success' => true, 'supported' => true, 'quote' => $quote));
         } finally {
+            remove_filter('woocommerce_is_checkout', $checkout_context, PHP_INT_MAX);
             self::remove_hooks($cart); self::remove_hooks($checkout); self::remove_hooks($gateway);
             $wc->cart = $previous['cart']; $wc->customer = $previous['customer']; $wc->session = $previous['session'];
             foreach ($previous_shipping as $key => $value) $shipping->$key = $value;
         }
     }
 
-    private static function fields($groups) {
+    private static function fields($groups, $country) {
         $fields = array();
         foreach ($groups as $group => $items) foreach ($items as $id => $field) {
             // Classic chat fixes ship_to_different_address=false. Native checkout
@@ -435,9 +450,10 @@ final class ReplyNextAI_Checkout {
             if ('order_comments' === $id && empty($field['required'])) continue;
             if (in_array($id, array('billing_company', 'shipping_company'), true) && empty($field['required'])) continue;
             $mapped = $id;
-            if (!in_array($mapped, self::FIELDS, true) || !in_array(isset($field['type']) ? $field['type'] : 'text', array('text', 'email', 'tel', 'country', 'state'), true)) return false;
-            $required = !empty($field['required']);
-            $fields[$mapped] = array('id' => $mapped, 'required' => $required || (!empty($fields[$mapped]['required'])));
+            if (!in_array($mapped, self::FIELDS, true) || !empty($field['hidden'])) return false;
+            $native = ReplyNextAI_Checkout_Fields::core($mapped, $field, $country, !empty($field['required']));
+            if (!$native) return false;
+            $fields[$mapped] = $native;
         }
         return array_values($fields);
     }
