@@ -42,29 +42,22 @@ final class ReplyNextAI_Block_Checkout {
     }
 
     /** Discover core store fields using Woo country rules; unknown fields fail closed. */
-    public static function requirements($country, $allowed_fields, $shipping_country = null, &$reason = null) {
+    public static function requirements($country, $allowed_fields, $shipping_country = null, &$reason = null, &$discovery = null) {
         $reason = 'checkout_block';
         $package = '\Automattic\WooCommerce\Blocks\Package';
         $field_service = \Automattic\WooCommerce\Blocks\Domain\Services\CheckoutFields::class;
-        if (!class_exists($package) || !class_exists($field_service) ||
-            'yes' !== get_option('woocommerce_enable_guest_checkout', 'yes') ||
-            (int) wc_get_price_decimals() !== 2 || !isset(WC()->countries->get_allowed_countries()[$country])) return null;
+        if (!class_exists($package) || !class_exists($field_service) || !isset(WC()->countries->get_allowed_countries()[$country])) return null;
         $registered = $package::container()->get($field_service)->get_additional_fields();
         $dynamic = ReplyNextAI_Block_Fields::enabled();
-        if ($registered && !$dynamic) { $reason = 'checkout_fields'; return null; }
-        $extra = ReplyNextAI_Block_Fields::discover($registered, $country, $shipping_country ?: $country);
-        if ($extra === null || ($shipping_country !== null && (!$dynamic || !isset(WC()->countries->get_shipping_countries()[$shipping_country])))) {
-            $reason = 'checkout_fields'; return null;
+        $extra = $unknown = array();
+        $unsupported = false;
+        foreach ($registered as $id => $definition) {
+            $field = $dynamic ? ReplyNextAI_Block_Fields::discover(array($id => $definition), $country, $shipping_country ?: $country) : null;
+            if ($field === null) {
+                $unsupported = true;
+                $unknown[] = ReplyNextAI_Checkout_Fields::unsupported($id, $definition);
+            } else $extra = array_merge($extra, $field);
         }
-        // Require the native expected-total protection instead of assuming all
-        // installed WooCommerce versions enforce it.
-        $routes = rest_get_server()->get_routes();
-        $guarded = false;
-        foreach ($routes['/wc/store/v1/checkout'] ?? array() as $route) {
-            if (!empty($route['methods']['POST']) && isset($route['args']['expected_total'])) $guarded = true;
-        }
-        $gateway = WC()->payment_gateways()->payment_gateways()['cod'] ?? null;
-        if (!$guarded || !$gateway || 'WC_Gateway_COD' !== get_class($gateway) || 'yes' !== $gateway->enabled) return null;
         $reason = 'checkout_fields';
         $fields = array();
         foreach (array('billing_', 'shipping_') as $prefix) {
@@ -72,7 +65,8 @@ final class ReplyNextAI_Block_Checkout {
                 $key = 'billing_' . substr($id, strlen($prefix));
                 $required = !empty($definition['required']);
                 if (!in_array($key, $allowed_fields, true) || !in_array($definition['type'] ?? 'text', array('text', 'email', 'tel', 'country', 'state'), true)) {
-                    if ($required) return null;
+                    $unsupported = $unsupported || $required;
+                    if (empty($definition['hidden'])) $unknown[] = ReplyNextAI_Checkout_Fields::unsupported($id, $definition);
                     continue;
                 }
                 if (!empty($definition['hidden'])) continue;
@@ -81,11 +75,11 @@ final class ReplyNextAI_Block_Checkout {
                     // shipping country opts into Woo's destination requirements.
                     $definition['label'] = 'Shipping ' . ($definition['label'] ?? str_replace('_', ' ', substr($id, 9)));
                     $native = ReplyNextAI_Checkout_Fields::core($id, $definition, $shipping_country ?: $country, !!$shipping_country && $required, true);
-                    if (!$native) return null;
+                    if (!$native) { $unsupported = true; $unknown[] = ReplyNextAI_Checkout_Fields::unsupported($id, $definition); continue; }
                     $fields[$id] = $native;
                 } else {
                     $native = $fields[$key] ?? ReplyNextAI_Checkout_Fields::core($key, $definition, $country, $required);
-                    if (!$native) return null;
+                    if (!$native) { $unsupported = true; $unknown[] = ReplyNextAI_Checkout_Fields::unsupported($id, $definition); continue; }
                     $native['required'] = $required || $native['required'];
                     $fields[$key] = $native;
                 }
@@ -93,10 +87,20 @@ final class ReplyNextAI_Block_Checkout {
         }
         // Country drives the address schema; require a confirmed country,
         // rather than substituting the merchant's base country at submission.
-        if (!isset($fields['billing_country'])) return null;
-        $fields['billing_country']['required'] = true;
+        if (isset($fields['billing_country'])) $fields['billing_country']['required'] = true;
         $all = array_merge(array_values($fields), $extra);
-        return count($all) <= 32 ? $all : null;
+        $discovery = array('fields' => array_slice($all, 0, 32), 'unsupportedFields' => array_slice(array_values(array_filter($unknown)), 0, 32));
+        if ($unsupported || !isset($fields['billing_country']) || count($all) > 32 ||
+            ($shipping_country !== null && (!$dynamic || !isset(WC()->countries->get_shipping_countries()[$shipping_country])))) return null;
+        $reason = 'checkout_block';
+        if ('yes' !== get_option('woocommerce_enable_guest_checkout', 'yes') || (int) wc_get_price_decimals() !== 2) return null;
+        // Native expected_total is required for the write path.
+        $guarded = false;
+        foreach (rest_get_server()->get_routes()['/wc/store/v1/checkout'] ?? array() as $route) {
+            if (!empty($route['methods']['POST']) && isset($route['args']['expected_total'])) $guarded = true;
+        }
+        $gateway = WC()->payment_gateways()->payment_gateways()['cod'] ?? null;
+        return $guarded && $gateway && 'WC_Gateway_COD' === get_class($gateway) && 'yes' === $gateway->enabled ? $all : null;
     }
 
     private static function money($minor) {

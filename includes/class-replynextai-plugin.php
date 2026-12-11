@@ -1092,7 +1092,7 @@ final class ReplyNextAI_Plugin {
             'terms_unavailable' => __('The required Terms page could not be verified. Check the published Terms page in WooCommerce settings.', 'replynext-ai-chat-assistant-for-woocommerce'),
             'guest_checkout_disabled' => __('This store requires an account. Customers must finish on the store website.', 'replynext-ai-chat-assistant-for-woocommerce'),
             'checkout_fields' => __('Some checkout fields need the store website.', 'replynext-ai-chat-assistant-for-woocommerce'),
-            'checkout_validation' => __('A checkout validation extension requires the store website.', 'replynext-ai-chat-assistant-for-woocommerce'),
+            'checkout_validation' => __('A Classic checkout callback could not be verified for chat. Keep it enabled and use the store checkout.', 'replynext-ai-chat-assistant-for-woocommerce'),
             'payment_unavailable' => __('No supported payment method in chat. Check COD or Chat payment links.', 'replynext-ai-chat-assistant-for-woocommerce'),
             'currency_precision' => __('This store’s price precision is not supported in chat.', 'replynext-ai-chat-assistant-for-woocommerce'),
         );
@@ -1110,6 +1110,16 @@ final class ReplyNextAI_Plugin {
                 : ($reasons[$local['reason'] ?? ''] ?? __('Local WooCommerce checkout could not be verified.', 'replynext-ai-chat-assistant-for-woocommerce'))); ?></p>
             <p class="description"><?php esc_html_e('Portal permission has not been verified here. Use Test & Connect and check Order destination & checkout in ReplyNext.', 'replynext-ai-chat-assistant-for-woocommerce'); ?></p>
         <?php endif; ?>
+        <?php $discovery = $local['checkoutSchema']['discovery'] ?? array(); ?>
+        <?php foreach ($local['fields'] ?? $discovery['fields'] ?? array() as $field) : ?>
+            <p><?php echo esc_html(($field['label'] ?? $field['id']) . ' · ' . ($field['required'] ? __('Required', 'replynext-ai-chat-assistant-for-woocommerce') : __('Optional', 'replynext-ai-chat-assistant-for-woocommerce')) . (!empty($field['conditional']) ? ' · ' . __('Conditional', 'replynext-ai-chat-assistant-for-woocommerce') : '')); ?></p>
+        <?php endforeach; ?>
+        <?php foreach ($discovery['unsupportedFields'] ?? array() as $field) : ?>
+            <p><?php echo esc_html($field['label'] . ' · ' . __('Unsupported', 'replynext-ai-chat-assistant-for-woocommerce')); ?></p>
+        <?php endforeach; ?>
+        <?php foreach ($discovery['validationCallbacks'] ?? array() as $entry) : ?>
+            <p><code><?php echo esc_html($entry['hook']); ?></code> · <?php echo esc_html($entry['component'] . ' · ' . $entry['callback']); ?></p>
+        <?php endforeach; ?>
         <?php if ('replynextai-ai' === $page && class_exists('WooCommerce')) : ?>
             <p><a href="<?php echo esc_url(admin_url('admin.php?page=replynextai-woocommerce')); ?>"><?php esc_html_e('View catalog sync and payment settings', 'replynext-ai-chat-assistant-for-woocommerce'); ?></a></p>
         <?php endif; ?>

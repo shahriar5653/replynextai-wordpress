@@ -9,6 +9,14 @@ final class ReplyNextAI_Checkout_Fields {
         return strlen($text) <= $limit ? $text : '';
     }
 
+    public static function unsupported($id, $definition) {
+        if (!is_string($id) || !preg_match('#^[a-zA-Z0-9_~/.-]{1,120}$#D', $id)) return null;
+        $required = $definition['required'] ?? false;
+        return array('id' => $id, 'label' => self::text($definition['label'] ?? '', 100) ?: $id,
+            'required' => is_bool($required) ? $required : null,
+            'conditional' => is_array($required) || is_array($definition['hidden'] ?? false));
+    }
+
     public static function core($id, $definition, $country, $required, $conditional = false) {
         $label = self::text($definition['label'] ?? '', 100);
         $type = $definition['type'] ?? 'text';
