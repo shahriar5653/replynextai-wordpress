@@ -4,7 +4,7 @@ Tags: live chat, ai chatbot, customer support, woocommerce, whatsapp
 Requires at least: 6.0
 Tested up to: 7.1.5
 Requires PHP: 7.4
-Stable tag: 1.4.22
+Stable tag: 1.4.23
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -153,6 +153,11 @@ Unsupported terms configuration uses the store's native checkout. Enable the
 desired payment-link options under ReplyNext AI > WooCommerce.
 
 == Changelog ==
+
+= 1.4.23 =
+* Run the reviewed PayPal Payments checkout validator for Classic Cash on Delivery and keep browser-only validation on the website.
+* Improve one-use cart handoff recovery without replacing an existing cart.
+* Include native WooCommerce order status and its modification time in signed status updates.
 
 = 1.4.22 =
 * Keep checkout field discovery available when direct chat checkout is blocked.

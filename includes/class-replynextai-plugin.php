@@ -139,7 +139,7 @@ final class ReplyNextAI_Plugin {
     }
 
     public function send_chat_order_status_update($order_id, $previous_status, $status) {
-        if (!in_array($status, array('processing', 'on-hold', 'completed', 'cancelled'), true) || !function_exists('wc_get_order')) return;
+        if (!is_string($status) || !preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/D', $status) || !function_exists('wc_get_order')) return;
         $this->send_chat_order_event(wc_get_order($order_id), $status);
     }
 
@@ -174,6 +174,12 @@ final class ReplyNextAI_Plugin {
         }
     }
 
+    private function chat_order_status_snapshot($order) {
+        $updated = is_callable(array($order, 'get_date_modified')) ? $order->get_date_modified() : null;
+        if (!$updated) return array();
+        return array('orderStatus' => $order->get_status(), 'updatedAt' => gmdate('c', $updated->getTimestamp()));
+    }
+
     private function send_chat_order_event($order, $status) {
         if (!$order instanceof WC_Order || 'replynext-ai' !== $order->get_created_via()) return false;
         $options = $this->options();
@@ -181,7 +187,8 @@ final class ReplyNextAI_Plugin {
         $server = $this->canonical_origin($options['server_url']);
         $company_id = absint($options['company_id']);
         if (!$origin || !$server || 0 !== strpos($origin, 'https://') || 0 !== strpos($server, 'https://') || !$company_id || absint($order->get_meta('_replynext_company_id')) !== $company_id || empty($options['api_token'])) return false;
-        $body = wp_json_encode(array('companyId' => $company_id, 'siteUrl' => $origin, 'orderId' => (string) $order->get_id(), 'status' => $status));
+        $body = wp_json_encode(array('companyId' => $company_id, 'siteUrl' => $origin, 'orderId' => (string) $order->get_id(), 'status' => $status)
+            + $this->chat_order_status_snapshot($order));
         if (!$body) return;
         $timestamp = (string) time();
         $signature = hash_hmac('sha256', $timestamp . '.woocommerce-order-update.' . hash('sha256', $body), hash('sha256', $options['api_token']));
@@ -394,7 +401,7 @@ final class ReplyNextAI_Plugin {
                 }
                 if ($chat_owned || $phone_matches) {
                     $status = $order->get_status();
-                    if (in_array($status, array('pending', 'processing', 'on-hold', 'completed', 'cancelled', 'refunded', 'failed', 'checkout-draft'), true)) $response = array('success' => true, 'matched' => true, 'status' => $status);
+                    if (preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/D', $status)) $response = array('success' => true, 'matched' => true, 'status' => $status) + $this->chat_order_status_snapshot($order);
                 }
             }
         }

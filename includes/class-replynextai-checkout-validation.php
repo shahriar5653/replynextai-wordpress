@@ -3,7 +3,25 @@ if (!defined('ABSPATH')) exit;
 
 /** Inspect registrations without running callbacks or exporting paths/code. */
 final class ReplyNextAI_Checkout_Validation {
-    public static function blockers() {
+    private static function paypal_checkout_callback($reflection) {
+        // PayPal Payments 4.2.3: this exact closure calls the payment-method
+        // scoped reCAPTCHA validator. Never generalize to the plugin slug.
+        $file = $reflection->getFileName();
+        if (!$file || !is_readable($file) ||
+            !str_ends_with(str_replace('\\', '/', $file), '/woocommerce-paypal-payments/modules/ppcp-fraud-protection/src/FraudProtectionModule.php')) return false;
+        $validator = dirname($file) . '/Recaptcha/Recaptcha.php';
+        if (!is_readable($validator)) return false;
+        $reviewed = array(
+            '631476bdd12466476a777260ed09447f605113fa095f20023fb4fcaaca3948c7' => array(142, 147, 'e919a587cbf387d5653ea0269c4b69a5df090455728e9e6141444e5b781ff43e'),
+            '99ad771c5c0213cec49c20389770cbebbf010551ee1da3e96d11f5d51786e5ee' => array(104, 108, 'ed312824a438d7b2d1593d1bfa36ff367d9512bd4dd8e715012f45d7f9b74f7d'),
+        );
+        $match = $reviewed[hash_file('sha256', $file)] ?? null;
+        return $match && $match[0] === $reflection->getStartLine() && $match[1] === $reflection->getEndLine() &&
+            hash_file('sha256', $validator) === $match[2];
+    }
+
+    public static function blockers($payment = 'cod', &$applicable = null) {
+        $applicable = array();
         $hook = 'woocommerce_checkout_process';
         if (!function_exists('has_action') || false === has_action($hook)) return array();
         global $wp_filter;
@@ -27,6 +45,10 @@ final class ReplyNextAI_Checkout_Validation {
                     $name = $class . '::' . $method;
                 } else throw new RuntimeException();
                 $file = $reflection->getFileName() ?: '';
+                if ('cod' === $payment && $callback instanceof Closure && self::paypal_checkout_callback($reflection)) {
+                    $applicable[] = $callback;
+                    continue;
+                }
                 // WordPress's literal return helpers have no side effects;
                 // action dispatch discards their return value.
                 if (is_string($callback) && defined('WPINC') && realpath($file) === realpath(ABSPATH . WPINC . '/functions.php') && is_file($file) &&
@@ -40,5 +62,17 @@ final class ReplyNextAI_Checkout_Validation {
             if (count($blockers) >= 12) return $blockers;
         }
         return $callbacks ? $blockers : array(array('hook' => $hook, 'component' => 'unknown', 'callback' => 'unknown callback'));
+    }
+
+    public static function validate($payment) {
+        if (self::blockers($payment, $callbacks)) return false;
+        // Use the confirmed gateway, not public request fields. No CAPTCHA
+        // token is forged or collected. A provider error remains blocking.
+        $saved = $_POST;
+        try {
+            $_POST = array('payment_method' => $payment);
+            foreach ($callbacks as $callback) $callback();
+            return true;
+        } finally { $_POST = $saved; }
     }
 }

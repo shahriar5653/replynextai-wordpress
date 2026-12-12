@@ -68,7 +68,16 @@ final class ReplyNextAI_Cart_Handoff {
             echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Continue to checkout</title><form method="post" action="' . esc_url(home_url('/')) . '"><input type="hidden" name="' . self::PARAM . '" value="' . esc_attr($token) . '"><button type="submit">Continue to checkout</button></form>';
             exit;
         }
-        if (($_SERVER['HTTP_ORIGIN'] ?? '') !== self::origin()) wp_die('Invalid cart request.', '', array('response' => 403));
+        $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+        // Some in-app browsers omit Origin for same-origin form requests.
+        // Trust only the browser's same-origin Fetch Metadata in those cases.
+        if ($origin !== self::origin() && !('' === $origin && 'same-origin' === ($_SERVER['HTTP_SEC_FETCH_SITE'] ?? ''))) wp_die('Invalid cart request.', '', array('response' => 403));
+        if (!WC()->cart && function_exists('wc_load_cart')) wc_load_cart();
+        $cart = WC()->cart;
+        $item = self::item($stored['line']);
+        if (!$cart || !$item || !$cart->is_empty()) {
+            wp_die('Your cart was not changed. If it contains other items, finish or empty that cart, then try this link again before it expires.', '', array('response' => 409));
+        }
         $claim = $key . '_used';
         // Schedule cleanup before claiming; retaining the claim past token TTL
         // prevents concurrent redemption even with an external object cache.
@@ -76,12 +85,6 @@ final class ReplyNextAI_Cart_Handoff {
             && !wp_schedule_single_event(time() + self::TTL + 60, 'replynextai_cart_claim_expire', array($claim))) wp_die('Checkout unavailable.', '', array('response' => 503));
         if (!add_option($claim, 1, '', false)) wp_die('This cart link has already been used.', '', array('response' => 409));
         delete_transient($key);
-        if (!WC()->cart && function_exists('wc_load_cart')) wc_load_cart();
-        $cart = WC()->cart;
-        $item = self::item($stored['line']);
-        if (!$cart || !$item || !$cart->is_empty()) {
-            wp_die('Your cart was not changed. If it already contains items, finish that cart or empty it and request a new link in chat.', '', array('response' => 409));
-        }
         try {
             if (!apply_filters('woocommerce_add_to_cart_validation', true, ...$item) || !$cart->add_to_cart(...$item)) throw new RuntimeException();
         } catch (Throwable $ignored) {

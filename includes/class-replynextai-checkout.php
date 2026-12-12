@@ -332,7 +332,7 @@ final class ReplyNextAI_Checkout {
             $checkout = new WC_Checkout();
             $fields = self::fields($checkout->get_checkout_fields(), $country, $unknown, $unsupported);
             $is_probe = 'checkout-requirements' === $operation;
-            $callbacks = ReplyNextAI_Checkout_Validation::blockers();
+            $callbacks = ReplyNextAI_Checkout_Validation::blockers($payload['paymentMethod'] ?? 'cod');
             $discovery = $is_probe ? array('fields' => $fields, 'unsupportedFields' => $unknown, 'validationCallbacks' => $callbacks) : array();
             if (2 !== (int) wc_get_price_decimals()) return self::unsupported('currency_precision', $discovery);
             if (self::terms_required() && !self::terms_snapshot()) return self::unsupported('terms_unavailable', $discovery);
@@ -346,7 +346,8 @@ final class ReplyNextAI_Checkout {
             $modern = $show_options || null !== $selected_payment;
             // An existing merchant's consent was only for COD-disabled stores.
             // Offering both requires the separate explicit WordPress opt-in.
-            $links_enabled = '1' === ($options['chat_payment_links_enabled'] ?? '0') && (!$cod || '1' === ($options['chat_payment_links_with_cod'] ?? '0'));
+            $links_enabled = '1' === ($options['chat_payment_links_enabled'] ?? '0') && (!$cod || '1' === ($options['chat_payment_links_with_cod'] ?? '0')) &&
+                !ReplyNextAI_Checkout_Validation::blockers('unpaid');
             $configured = $links_enabled ? self::gateways(false) : array();
             $website_payment = (bool) self::payment_titles($configured);
             $unpaid = 'unpaid' === $selected_payment || (!$cod && null === $selected_payment && $website_payment);

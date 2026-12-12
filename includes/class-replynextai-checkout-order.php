@@ -1,5 +1,6 @@
 <?php
 if (!defined('ABSPATH')) exit;
+require_once __DIR__ . '/class-replynextai-checkout-validation.php';
 
 /** Invoked ONLY after the parent handler validates the operation-specific HMAC.
  * Ledger records contain hashes/receipt IDs, never billing addresses or tokens.
@@ -54,6 +55,7 @@ final class ReplyNextAI_Checkout_Order {
                 foreach ($payload['customer'] as $field => $value) if (!in_array($field, array('billing_phone', 'billing_email'), true)) $data[str_replace('billing_', 'shipping_', $field)] = $value;
                 $errors = new WP_Error();
                 foreach ($cart->get_cart() as $item) if (!apply_filters('woocommerce_add_to_cart_validation', true, $item['product_id'], $item['quantity'], $item['variation_id'], $item['variation'])) $errors->add('cart-invalid', 'Unsupported cart');
+                if (!ReplyNextAI_Checkout_Validation::validate($online ? 'unpaid' : 'cod')) $errors->add('browser-validation', 'Checkout validation requires the store website');
                 do_action('woocommerce_after_checkout_validation', $data, $errors);
                 if ($errors->has_errors() || wc_notice_count('error')) { $record['state'] = 'rejected'; update_option($key, $record, false); return self::response(array('success' => false, 'code' => 'NATIVE_CHECKOUT_REQUIRED', 'error' => 'Use the store checkout to complete this order.'), 409); }
                 $order = new WC_Order();
